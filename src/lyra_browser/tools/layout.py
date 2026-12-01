@@ -580,17 +580,9 @@ def _count(value) -> int:
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.tool
     async def inspect_layout(selector: str = "", max_findings: int = 30) -> dict:
-        """Name layout faults on screen from the page's computed styles.
-
-        ``low_contrast`` (text under WCAG AA against what is painted behind it, with the
-        ratio), ``clipped`` (text cut off by its box or an ancestor, or spilling out of
-        the box that draws it) and ``covered`` (text or a control with something painted
-        on top). ``selector`` (CSS or ``aria-ref=...``) limits it to one region. Each
-        finding has ``box_css`` and, when there is a screenshot of the page, ``box_px``
-        in its pixels for ``screenshot(region=...)``. Read-only: nothing is written to
-        the page and no permission is needed. Text over an image, a video, a canvas or a
-        gradient is counted (``unknown_background``), not judged; hidden text,
-        scrolled-away text and text under a fixed header are not faults.
+        """Name layout faults on screen from computed styles: `low_contrast` (with the ratio),
+        `clipped` and `covered` text, each with `box_css` and `box_px` (for screenshot region).
+        `selector` limits it to one region. Read-only, no approval.
         """
         page, err = await acquire_page(ctx, claim=False)
         if err:

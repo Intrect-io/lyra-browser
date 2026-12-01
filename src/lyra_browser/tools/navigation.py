@@ -140,15 +140,10 @@ async def _refused_redirect(ctx: ServerContext, since: int) -> str:
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.tool
     async def open_browser() -> dict:
-        """Launch (or focus) the visible browser window the user shares with you.
-
-        If no browser is installed this returns a ``browser_unavailable`` envelope
-        (relay it so the user can install Chrome) rather than failing.
-
-        Before the first launch on an empty profile the user may be asked whether to
-        import one of their own browser profiles; ``profile_import`` says what came of
-        it, ``profile_sync`` what an operator-enabled re-import did. Neither is yours
-        to answer or retry.
+        """Launch (or focus) the browser window shared with the user. No browser installed:
+        `browser_unavailable`, relay it. `attended` says whether anyone can see the window;
+        `profile_import` and `profile_sync` report what the operator set up, not something to
+        answer or retry.
         """
         # Before the launch: an import needs the profile lock a live browser holds.
         conflict = await claim_session(ctx)
@@ -230,11 +225,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def close_browser(reason: str = "") -> dict:
-        """Close the shared window, discarding every approval it earned.
-
-        This is how a session finishes: the window goes away, the grants go with
-        it, and the next session may claim the browser. Without it the refusal
-        another session receives would name a wait that never ends.
+        """Close the shared window and drop every approval it earned: how a session ends, letting
+        the next one claim the browser.
         """
         # Claim first, exactly as acquire_page does. Closing is a way to end a
         # turn, not a way around whose turn it is: without this a non-owner
@@ -269,32 +261,15 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         download: bool = False,
         timeout_ms: int = NAVIGATE_TIMEOUT_MS,
     ) -> dict:
-        """Navigate the shared window to a URL.
+        """Go to `url`. Another site needs its approval, asked during this call; `file:`, `data:`
+        and `javascript:` URLs are asked every time. `ok` means the navigation happened: check
+        `http_status` and `content_type`.
 
-        Going to a different site asks for permission to be on that site.
-        Moving within the current one does not. A URL with no host — ``file:``,
-        ``data:``, ``javascript:`` — is never "the same site" and is always
-        asked, every time, because one approval there would cover every local
-        file or every document the agent can author.
-
-        ``ok`` means the navigation happened, not that the page is good: read
-        ``http_status`` (404, 500 ...) and ``content_type`` (``application/pdf``
-        ...) of the page that answered. Both are null when no HTTP response was
-        involved (``about:blank``, ``data:``). ``wait_until`` is how much of the
-        load to wait for: ``domcontentloaded`` (default), ``load``, ``commit`` or
-        ``networkidle`` — which never settles on a page that keeps polling. A page
-        that draws itself after it has loaded needs ``wait_for``. A URL that turns
-        out to be a file download does not move the tab: with ``download=true`` —
-        which asks for permission to write a file — it is saved and the reply
-        carries ``download`` (``filename``, ``path``, ``bytes``, ``url_origin``);
-        without it the download is cancelled and answered ``download_blocked``, so
-        repeat the call with ``download=true``. The permission pays for one file and
-        ends with the call.
-
-        ``timeout_ms`` (default 30000, max 120000) bounds the wait. A server that has not
-        answered by then is answered ``timeout`` with ``pending_url``: the load is stopped
-        and the tab stays on (and can read) the page it was on. A page that arrived but
-        never reached ``wait_until`` is also ``timeout``, without ``pending_url``.
+        `wait_until`: `domcontentloaded` (default), `load`, `commit` or `networkidle`; a page
+        that draws itself late needs wait_for. A URL that turns out to be a download is saved
+        only with `download=true` (else `download_blocked`). `timeout_ms` (default 30000, max
+        120000): a server that never answers gives `timeout` with `pending_url`; the load is
+        stopped and the tab stays on its page.
         """
         if (invalid := _bad_wait_until(wait_until)) is not None:
             return invalid
@@ -387,12 +362,9 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     async def go_back(
         reason: str = "", confirm: bool = False, wait_until: str = "domcontentloaded"
     ) -> dict:
-        """Go back one entry in history.
-
-        Where "back" leads is not known until it happens, so this asks only to
-        interact with the current site; landing somewhere else is judged then.
-        Reports ``http_status`` and ``content_type`` like ``navigate`` — both
-        null when the browser restored the page without asking the server.
+        """Go back one history entry. It asks only for the current site; where it lands is judged
+        when it happens. Reports `http_status` and `content_type` like navigate (null when
+        restored from cache).
         """
         if (invalid := _bad_wait_until(wait_until)) is not None:
             return invalid
@@ -444,8 +416,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     async def reload_page(
         reason: str = "", confirm: bool = False, wait_until: str = "domcontentloaded"
     ) -> dict:
-        """Reload the current page. Reports ``http_status`` and ``content_type``
-        like ``navigate``."""
+        """Reload the current page. Reports `http_status` and `content_type` like navigate."""
         if (invalid := _bad_wait_until(wait_until)) is not None:
             return invalid
         page, err = await acquire_page(ctx)

@@ -196,31 +196,16 @@ class _Batch:
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.tool
     async def run_steps(steps: list[dict], observe: str = "tree", reason: str = "") -> dict:
-        """Do several actions in one call — fill a form, pick options, press Next — then
-        read the page once. Prefer it to one call per action whenever you already know
-        the next few actions. Each step is
-        ``{"tool": name, "args": {...}}`` with the arguments that tool takes, e.g.::
+        """Do several actions you already know in one call, then read the page once. `steps` is a
+        list (at most 20) of `{"tool": name, "args": {...}}` with tools navigate, click,
+        type_text, press_key, hover, scroll, select_option, wait_for, read_page, get_url or tabs
+        (list/switch).
 
-            [{"tool": "type_text", "args": {"selector": "#email", "value": "a@b.c"}},
-             {"tool": "select_option", "args": {"selector": "#plan", "label": "Pro"}},
-             {"tool": "click", "args": {"selector": "text=Next"}},
-             {"tool": "wait_for", "args": {"text": "Step 2"}}]
-
-        Steps may be: navigate, click, type_text, press_key, hover, scroll,
-        select_option, wait_for, read_page, get_url, tabs (list/switch); at most 20.
-        Each runs exactly as that tool does, with the same permissions: declare
-        ``submits=true`` in the step that sends a form. Refs from your last
-        ``read_page(mode="tree")`` work, but a step that changes the page ends them,
-        so later steps need selectors that survive it. The whole list is checked first:
-        an unknown tool or argument refuses it and nothing runs.
-
-        The batch stops at the first step whose reply is not ``ok``; ``stopped`` names it
-        (``index``, ``tool``, its whole reply) and the top-level ``status`` is its status —
-        a ``needs_approval`` or ``blocked_by_policy`` means exactly what it means from that
-        tool. Steps after it did not run; ``completed`` is how many did. Steps that went
-        well are listed briefly: status, url when it changed, ``changed`` (the screen
-        did), and any hint or event; a read step keeps its whole reply. When all ran,
-        ``observe`` ("tree" default, "text", "none") reads the page once at the end.
+        Each step runs exactly as that tool, with its permissions: declare `submits=true` in the
+        step that sends a form. The list is checked first; a bad step refuses all of it. It stops
+        at the first step that is not `ok`: `stopped` has its index and whole reply, and the
+        top-level `status` is its status. `observe`: `tree` (default), `text` or `none`. A step
+        that changes the page ends the refs of earlier reads.
         """
         tools = {tool.name: tool.fn for tool in await mcp.list_tools()}
         checked, refusal = check(steps, tools)
