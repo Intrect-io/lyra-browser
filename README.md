@@ -874,8 +874,7 @@ Chrome 157.0.8103.38, 2026-12-01/02. Baseline on lyra b577ce2 (no `run_steps`); 
 | **all 24** | **24/24 -> 24/24** | **16 -> 13.5** | **13/24** | **24.4 -> 28.1** | **193k -> 210k** |
 
 - Fewer calls, not less work: the median episode made 16% fewer calls, but took about 4 s
-  longer and used about 9% more tokens (a batch's reply carries every step's own reply),
-  and ran more actions in all (median `steps`, which the UAT budget charges per step: 17 ->
+  longer and used about 9% more tokens, and ran more actions in all (median `steps`, which the UAT budget charges per step: 17 ->
   21.5). Cost was the same ($0.11 for 24 episodes either way).
 - Where a page's next actions are known up front (a wizard, a form in an iframe, a form to
   fix) the model batched them; where each action changes what comes next (rows that turn
@@ -885,6 +884,48 @@ Chrome 157.0.8103.38, 2026-12-01/02. Baseline on lyra b577ce2 (no `run_steps`); 
   its own system prompt, so the one line in the server instructions never reached it.
   The second added a line to lyra-uat's persona prompt and opened `run_steps`'s
   description with what it is for; the tasks did not change.
+- The 9% more tokens is within what this measurement cannot tell apart. The baseline and
+  the first after did not batch at all (`run_steps` used 0/24 times there), yet their
+  median tokens differ by 15% (193k vs 222k). The A/B below measures the reply size on its
+  own.
+
+#### Brief and full step lists, side by side (`haiku-r5-full.json`, `haiku-r5-compact.json`)
+
+`run_steps` lists the steps that went well briefly (see `run_steps`); `full` is the whole
+reply of each step, as in r3. To compare the two without the day-to-day drift above, both
+arms ran in one systemd unit, interleaved by repeat with the first arm alternating:
+`scripts/eval_ab.sh LYRA_BROWSER_STEPS_REPLY full compact 5 ...` (the parts joined by
+`scripts/eval_merge.py`). Claude-code brain, model `haiku`, 8 tasks x 5 repeats = 40
+episodes per arm, step budget 40, policy `autonomous`, Chrome 157.0.8103.38, lyra
+7644a7f, 2026-12-02 (KST). Medians per task, full -> compact:
+
+| task | success | tool calls | steps | episodes using `run_steps` | seconds | tokens (in + cache + out) |
+|---|---|---|---|---|---|---|
+| `flow_wizard` | 5/5 -> 5/5 | 10 -> 10 | 21 -> 23 | 5/5 -> 5/5 | 24 -> 26 | 182k -> 179k |
+| `flow_search` | 5/5 -> 5/5 | 10 -> 11 | 15 -> 12 | 4/5 -> 2/5 | 22 -> 20 | 158k -> 176k |
+| `flow_table` | 5/5 -> 5/5 | 23 -> 20 | 24 -> 27 | 0/5 -> 2/5 | 30 -> 32 | 297k -> 298k |
+| `flow_settings` | 5/5 -> 5/5 | 19 -> 21 | 20 -> 22 | 0/5 -> 1/5 | 30 -> 32 | 240k -> 241k |
+| `flow_iframe` | 5/5 -> 5/5 | 9 -> 8 | 14 -> 13 | 5/5 -> 4/5 | 19 -> 21 | 154k -> 152k |
+| `flow_cookie` | 5/5 -> 5/5 | 21 -> 16 | 22 -> 17 | 2/5 -> 2/5 | 31 -> 28 | 247k -> 189k |
+| `flow_cart` | 5/5 -> 5/5 | 10 -> 8 | 11 -> 9 | 0/5 -> 0/5 | 20 -> 19 | 135k -> 135k |
+| `flow_validation` | 5/5 -> 5/5 | 18 -> 14 | 21 -> 22 | 3/5 -> 5/5 | 32 -> 30 | 256k -> 236k |
+| **all 40** | **40/40 -> 40/40** | **12.5 -> 14** | **20 -> 19.5** | **19/40 -> 21/40** | **25 -> 27** | **188k -> 208k** |
+
+- **No token difference was measured.** Total tokens, compact over full, came to 0.992,
+  with a 95% interval of 0.906 to 1.081 (bootstrap within tasks, 5,000 resamples). The
+  pooled median moves the other way (188k -> 208k) because it mixes tasks of different
+  size. Task by task, compact is lower on four, higher on three and level on one.
+- **Why the effect is too small to show.** The brief list saves about 130 characters per
+  step, and an episode ran about 5.75 steps inside `run_steps`. That is about 190 tokens
+  of reply, re-read on later turns as cached context: roughly 1.3k tokens, or about 0.6%
+  of a ~210k-token episode. Run-to-run noise at this N is about ±9%. Most of an episode's
+  tokens are page reads (about 5 `read_page` calls per episode in either arm) and their
+  growing context, not step lists.
+- Both arms kept every episode (40/40). Both made fewer calls than the r3 baseline
+  (median 16): 12.5 for full and 14 for compact. Compact remains the default for its
+  smaller replies (459 vs 1,124 characters for the five-step batch of
+  `verify_steps_e2e.py`), which this measurement neither confirms nor contradicts in
+  tokens.
 
 ## Permissions
 
