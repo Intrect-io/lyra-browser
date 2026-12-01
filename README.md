@@ -1128,6 +1128,7 @@ first call. Off by default: it is opt-in while real use measures it.
 | Navigation judging | by the space that owns the tab a request came from | — |
 | Refusals (`blocked_by_policy`), captures (`screenshot(name=...)`) | its own | — |
 | Console and network log (`console_messages`, `network_requests`, `network_request`, `export_har`) | its own tabs' entries, its own console switch | — |
+| Native dialogs (`handle_dialog`, a reply's `dialogs`) | answered by its armed answer, reported to it | the one listener |
 | Hand-off (`ask_user_to_do`, `request_takeover`, `resume_after_takeover`) | stands down that space's tools and waves through that space's tabs only | — |
 | Downloads | paid for by the owner of the tab they arrived on | the download dir |
 | Cookies, local storage, the profile, the screen | — | one browser, one profile |
@@ -1154,17 +1155,25 @@ first call. Off by default: it is opt-in while real use measures it.
   on for the caller's tabs only, so one session never sends `Runtime.enable` to
   another's pages. Request numbers are shared across spaces, so a gap in `seq` shows
   only that something else was recorded.
-- **Not yet per space**: native dialogs are answered by one listener for the whole
-  browser.
+- **Native dialogs.** One listener still answers every dialog in the browser. That is
+  the only place a popup's first-script dialog is seen. What it answers with is the
+  space's own. A dialog raised on a space's tab gets that space's armed answer
+  (`handle_dialog`) while that space's call acts, else the default, and only that
+  space's next reply reports it. Another space's call in between neither spends the
+  answer nor lets it lapse. A dialog on a tab no space owns gets the default and is
+  reported to nobody.
 - The audit trail tags each navigation verdict with `space` (a label such as `s-1a2b3c4d`,
   never the session id) and records `unattributed` for a request no space owns.
 
 Measured 2026-12-02 by `scripts/verify_spaces_e2e.py` (two real streamable-HTTP MCP
 clients on one server; Chrome 157.0.8103.38; `native` and Playwright 1.65.2 drivers):
 32 checks headless and 40 headful (under xvfb), all passing on both drivers. The
-console and network log per space added 15 checks. They ran on 2026-12-02 (`native`): 47
-headless and 55 headful, all passing. Among them: A's console line, request, request id
-and HAR entries are not B's to read, and B's console switch is its own. Also among them:
+console and network log per space added 15 checks, and dialogs per space 10 more. They
+ran on 2026-12-02 on both drivers: 57 checks headless (`native` and Playwright 1.65.2) and
+65 headful (`native`), all passing. Among them: A's console line, request, request id
+and HAR entries are not B's to read, and B's console switch is its own. A armed a yes,
+then B's confirm, raised in B's call in between, got the default. A's next call got A's
+yes, and B was never told of A's dialog. Also among them:
 A's approval for a site does not carry B there, and a link B clicks to it on B's own
 page is refused by the guard while the same link clicked by A goes through; B's refusal
 during A's in-flight navigation leaves A's `ok`; A's popup is A's and invisible to B; the
