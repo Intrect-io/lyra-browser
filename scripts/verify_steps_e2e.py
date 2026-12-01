@@ -216,6 +216,81 @@ async def _disallowed_tool_runs_nothing(tools, base: str, label: str) -> None:
     expect(HITS == [], f"[{label}] before step 1 ran", HITS)
 
 
+_PLAIN_BATCH = [
+    {"tool": "click", "args": {"selector": "#m1"}},
+    {"tool": "type_text", "args": {"selector": "#name", "value": "Ada"}},
+    {"tool": "type_text", "args": {"selector": "#email", "value": "ada@example.com"}},
+    {"tool": "select_option", "args": {"selector": "#plan", "label": "Pro"}},
+    {"tool": "click", "args": {"selector": "#agree"}},
+]
+_STOPPING_BATCH = [
+    {"tool": "click", "args": {"selector": "#m1"}},
+    {"tool": "click", "args": {"selector": "#m2"}},
+    {"tool": "click", "args": {"selector": "#sneak"}},
+    {"tool": "click", "args": {"selector": "#m4"}},
+]
+
+
+async def _both_ways(tools, ctx, base: str, steps: list, observe: str) -> dict[str, dict]:
+    """The same batch on a fresh form, once per ``LYRA_BROWSER_STEPS_REPLY`` value."""
+    out = {}
+    saved = ctx.config.steps_reply
+    try:
+        for way in ("compact", "full"):
+            ctx.config.steps_reply = way
+            await tools["navigate"](url=base + "form", confirm=True)
+            out[way] = await tools["run_steps"](steps=steps, observe=observe)
+            await _settle()
+    finally:
+        ctx.config.steps_reply = saved
+    return out
+
+
+def _without_batch_id(reply: dict) -> dict:
+    return {k: v for k, v in reply.items() if k != "batch"}
+
+
+async def _compact_against_full(tools, ctx, base: str, label: str) -> None:
+    """Compact drops only what repeats: the stop and the observation are the same."""
+    sized = await _both_ways(tools, ctx, base, _PLAIN_BATCH, "none")
+    compact, full = (len(json.dumps(sized[w], ensure_ascii=False)) for w in ("compact", "full"))
+    expect(
+        all(r.get("status") == "ok" and r.get("completed") == 5 for r in sized.values()),
+        f"[{label}] compact and full: the same five steps ran",
+        sized,
+    )
+    expect(
+        compact * 2 <= full,
+        f"[{label}] the compact reply is at most half the full one ({compact} vs {full} chars)",
+        sized,
+    )
+    read = await _both_ways(tools, ctx, base, _PLAIN_BATCH, "text")
+    expect(
+        read["compact"].get("observation") == read["full"].get("observation")
+        and "Sign up" in read["compact"]["observation"].get("text", ""),
+        f"[{label}] and the same final observation",
+        read,
+    )
+    stopped = await _both_ways(tools, ctx, base, _STOPPING_BATCH, "tree")
+    one, other = stopped["compact"], stopped["full"]
+    expect(
+        one.get("status") == "blocked_by_policy" and one.get("stopped") == other.get("stopped"),
+        f"[{label}] and the same stopping step, its reply whole",
+        stopped,
+    )
+    expect(
+        [s.get("status") for s in one["steps"]] == ["ok", "ok"]
+        and all("reply" not in s for s in one["steps"]),
+        f"[{label}] the steps before it are listed briefly",
+        one["steps"],
+    )
+    expect(
+        _without_batch_id(one)["hint"] == _without_batch_id(other)["hint"],
+        f"[{label}] with the same hint",
+        (one.get("hint"), other.get("hint")),
+    )
+
+
 async def run_mode(base: str, alt: str, *, headless: bool) -> None:
     mode = "headless" if headless else "headful"
     for backend in ("default", "cdp"):
@@ -240,6 +315,7 @@ async def run_mode(base: str, alt: str, *, headless: bool) -> None:
                 await _fill_and_send(tools, ctx, base, label)
                 await _unapproved_step_stops_the_batch(tools, base, alt, label)
                 await _disallowed_tool_runs_nothing(tools, base, label)
+                await _compact_against_full(tools, ctx, base, label)
             await _undeclared_send_stops_the_batch(tools, page, base, label)
         finally:
             await ctx.session.stop()

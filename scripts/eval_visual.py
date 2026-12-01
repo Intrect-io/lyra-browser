@@ -433,6 +433,32 @@ def _policy(suite: str) -> str:
     return "autonomous" if suite == "flow" else "closed"
 
 
+# --server-env: a lyra-uat run builds its server's Config from the spec and never reads
+# the operator's environment (uat/server.build_config), so each supported variable is
+# carried to the server as the spec field it sets.
+SERVER_ENV = {"LYRA_BROWSER_STEPS_REPLY": ("steps_reply", ("compact", "full"))}
+
+
+def _server_env(pairs: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or key not in SERVER_ENV:
+            raise SystemExit(
+                f"--server-env {pair!r}: use KEY=VAL with KEY one of {sorted(SERVER_ENV)}"
+            )
+        allowed = SERVER_ENV[key][1]
+        if value not in allowed:
+            raise SystemExit(f"--server-env {key}: {value!r} is not one of {list(allowed)}")
+        out[key] = value
+    return out
+
+
+def spec_fields(pairs: list[str]) -> dict[str, str]:
+    """The RunSpec fields that carry ``--server-env`` to every episode's server."""
+    return {SERVER_ENV[key][0]: value for key, value in _server_env(pairs).items()}
+
+
 async def measure(args: argparse.Namespace) -> int:
     from lyra_browser.uat.runner import run_spec
     from lyra_browser.uat.spec import BrainSpec, Limits, Persona, RunSpec, Target
@@ -467,6 +493,7 @@ async def measure(args: argparse.Namespace) -> int:
                     limits=Limits(wall_s=args.wall_s),
                     out_dir=out_root,
                     headless=True,
+                    **spec_fields(args.server_env),
                 )
                 started = time.monotonic()
                 report = await run_spec(spec)
@@ -510,6 +537,7 @@ async def measure(args: argparse.Namespace) -> int:
         "tasks": tasks,
         "suite": args.suite,
         "policy": _policy(args.suite),
+        "server_env": dict(sorted(_server_env(args.server_env).items())),
         "goals": {t: ALL_GOALS[t] for t in tasks},
         "episodes": episodes,
         "tool_use": tool_use_summary(episodes),
@@ -547,11 +575,20 @@ def main() -> int:
     parser.add_argument("--suite", choices=sorted(SUITES), default="v1")
     parser.add_argument("--tasks", default="", help="comma-separated subset")
     parser.add_argument("--out", default="")
+    parser.add_argument(
+        "--server-env",
+        action="append",
+        default=[],
+        metavar="KEY=VAL",
+        help="a server setting for every episode, e.g. LYRA_BROWSER_STEPS_REPLY=full "
+        f"(supported: {', '.join(sorted(SERVER_ENV))}); repeatable",
+    )
     parser.add_argument("--keep-runs", action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--headless-only", action="store_true")
     group.add_argument("--headful-only", action="store_true")
     args = parser.parse_args()
+    _server_env(args.server_env)  # a typo fails here, before any episode runs
     if args.brain == "scripted":
         return asyncio.run(scripted(headless=not args.headful_only, suite=args.suite))
     os.environ.setdefault("LYRA_UAT_QUIET", "1")

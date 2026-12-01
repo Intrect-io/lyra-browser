@@ -272,6 +272,9 @@ class RunSpec(Strict):
     headless: bool = True
     guard_backend: Literal["route", "cdp"] = "route"
     driver: Literal["auto", "playwright", "patchright"] = "auto"
+    # How run_steps lists the steps before the last (config.steps_reply); "full" is
+    # the reply before 2026-12, kept for measuring one against the other.
+    steps_reply: Literal["compact", "full"] = "compact"
     # What the persona writes its notes, findings and summary in. A harness runs
     # as its own user would (a Korean operator's Claude answers in Korean), so the
     # language of a report is a decision of the spec, never an inheritance.
@@ -340,6 +343,9 @@ class BatchSpec(Strict):
     headless: bool = True
     guard_backend: Literal["route", "cdp"] = "route"
     driver: Literal["auto", "playwright", "patchright"] = "auto"
+    # How run_steps lists the steps before the last (config.steps_reply); "full" is
+    # the reply before 2026-12, kept for measuring one against the other.
+    steps_reply: Literal["compact", "full"] = "compact"
     report_language: str = "English"
 
     @field_validator("out_dir", mode="before")

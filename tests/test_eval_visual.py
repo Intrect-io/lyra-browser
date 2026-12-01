@@ -308,3 +308,18 @@ def test_tool_calls_count_the_models_calls_not_the_steps_a_batch_ran():
     ]
     # read_page, run_steps and screenshot: the batched steps ran inside the run_steps call.
     assert _eval_visual().tool_calls(trace) == 3
+
+
+def test_server_env_reaches_each_episode_as_a_spec_field():
+    """--server-env KEY=VAL: a uat run never reads the operator's env, so it rides the spec."""
+    from eval_visual import spec_fields
+
+    from lyra_browser.uat.spec import RunSpec
+
+    assert spec_fields([]) == {}
+    fields = spec_fields(["LYRA_BROWSER_STEPS_REPLY=full"])
+    assert fields == {"steps_reply": "full"}
+    assert "steps_reply" in RunSpec.model_fields
+    for bad in ("LYRA_BROWSER_STEPS_REPLY=terse", "LYRA_BROWSER_SPACES=1", "nonsense"):
+        with pytest.raises(SystemExit):
+            spec_fields([bad])
