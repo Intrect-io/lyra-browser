@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +32,8 @@ from lyra_browser.native.errors import (
 )
 from lyra_browser.native.evaluate import call_argument, decode_result, is_function
 from lyra_browser.native.launcher import (
+    _PLACE_PIPE,
+    DEBUGGING_PIPE,
     DEBUGGING_PORT,
     DEFAULT_SWITCHES,
     HEADLESS_SWITCHES,
@@ -200,6 +205,60 @@ def test_ignored_defaults_and_proxy():
 def test_the_debugging_port_is_not_added_twice():
     args = build_args(_options(args=[DEBUGGING_PORT]))
     assert args.count(DEBUGGING_PORT) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the lifeline is POSIX only")
+def test_the_browser_is_started_with_a_lifeline():
+    """Its pipe outlives nothing of ours: Chrome reads EOF when the server goes."""
+    from lyra_browser.native import launcher
+
+    command, inherited, kept = launcher._command("/opt/chrome", ["--a", "about:blank"])
+    try:
+        assert command[:5] == [sys.executable, "-I", "-S", "-c", _PLACE_PIPE]
+        assert command[5:7] == [str(fd) for fd in inherited]
+        assert command[7:] == ["/opt/chrome", DEBUGGING_PIPE, "--a", "about:blank"]
+        # Placing one end on 3 or 4 must not overwrite the other.
+        assert all(fd > 4 for fd in inherited)
+        # Nothing else this server starts may inherit them.
+        assert not any(os.get_inheritable(fd) for fd in inherited + kept)
+    finally:
+        for fd in inherited + kept:
+            os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the lifeline is POSIX only")
+def test_the_pipe_lands_on_descriptors_three_and_four():
+    """What Chrome reads on 3 is what we write; what it writes on 4 is what we read."""
+    from lyra_browser.native.launcher import _above_four
+
+    to_r, to_w = os.pipe()
+    from_r, from_w = os.pipe()
+    # As _command does: neither end may already sit on 3 or 4.
+    to_r, from_w = _above_four(to_r), _above_four(from_w)
+    script = "read line <&3; echo got:$line >&4"
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            _PLACE_PIPE,
+            str(to_r),
+            str(from_w),
+            "/bin/sh",
+            "-c",
+            script,
+        ],
+        pass_fds=(to_r, from_w),
+        stdin=subprocess.DEVNULL,
+    )
+    os.close(to_r)
+    os.close(from_w)
+    os.write(to_w, b"hello\n")
+    os.close(to_w)
+    assert child.wait(timeout=20) == 0
+    with os.fdopen(from_r, "rb") as reader:
+        assert reader.read() == b"got:hello\n"
 
 
 # --------------------------------------------------------------------------

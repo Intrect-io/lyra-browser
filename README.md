@@ -1364,6 +1364,16 @@ What `native` does differently, on purpose:
 - **The same switches as Playwright otherwise.** The list was measured from Playwright
   1.64's launch. It keeps a shared profile's cookies readable across drivers and keeps
   the back/forward cache off, which the guard relies on.
+- **The browser ends with the server.** `native` talks to Chrome over a port, but on
+  Linux and macOS it also hands Chrome a `--remote-debugging-pipe` and keeps the other
+  end. Nothing is sent on that pipe. When the server's process ends, however it ends, the
+  pipe closes and Chrome shuts down as if closed, and its two `chrome_crashpad_handler`
+  processes go with it. With the port alone, a server killed with a browser open left the
+  whole browser running on the profile. That measured 15 Chrome processes and the
+  crash handler, alive 5 s later. `scripts/verify_browser_e2e.py` checks both drivers after
+  `close_browser` and after a server's SIGKILL: none of that browser's crash handlers are
+  alive after 5 s, and none of its processes after 10 s (2026-12-02, Chrome
+  157.0.8103.38, Linux; Playwright 1.65.2 already did this through its own pipe).
 
 Status: default. Selectors are css (open shadow roots pierced), `text=`,
 `role=…[name=…]` (from Chrome's accessibility tree), `xpath=`, `id=`, `data-testid=`,
