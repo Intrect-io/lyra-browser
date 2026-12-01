@@ -18,6 +18,7 @@ from .downloads import Downloads
 from .enforcement import NavigationGuard
 from .permission import PermissionStore
 from .session import BrowserClosed, BrowserSession, BrowserUnavailable, GuardLost
+from .spaces import Space, SpaceRegistry
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -37,10 +38,6 @@ class ServerContext:
     perms: PermissionStore | None = None
     consent: ConsentBroker | None = None
     guard: NavigationGuard | None = None
-    owner_session: str | None = None
-    """The one session allowed to drive this browser. See claim_session."""
-    owner_seen_at: float = 0.0
-    """When the owner last used the browser, for handing it on if they vanish."""
     claim_lock: asyncio.Lock | None = None
     """Serialises claiming and releasing. See claim_session."""
     downloads: Downloads | None = None
@@ -49,6 +46,10 @@ class ServerContext:
     """The console and network log every tab feeds. See devtools.py."""
     snapshots: Snapshots | None = None
     """Named captures for screenshot(compare_to=...). See compare.py."""
+    spaces: SpaceRegistry | None = None
+    """Who holds the browser and what they hold (see spaces.py). Built from ``perms``,
+    ``snapshots`` and ``collab`` when not supplied: with spaces off there is one space, and
+    those three are its own objects, so every caller that reads them reads that space's."""
     step_hook: StepHook | None = None
     """Wraps each step ``run_steps`` runs, as a host's middleware wraps a tool call.
 
@@ -80,6 +81,11 @@ class ServerContext:
             self.devtools = DevtoolsRecorder()
         if self.snapshots is None:
             self.snapshots = Snapshots()
+        if self.spaces is None:
+            self.spaces = SpaceRegistry(
+                Space(perms=self.perms, snapshots=self.snapshots, collab=self.collab)
+            )
+        self.audit.space_tag = lambda: self.spaces.holder.tag
         # The session puts this on every tab it adopts.
         self.session.download_handler = self.downloads.on_download
         # Called for every tab the session adopts, like a UAT run's observers. A test
@@ -91,6 +97,25 @@ class ServerContext:
         # route handler (and, for redirect hops, the guard's request listener), or behind the
         # CDP sidecar, whichever config.guard_backend says.
         self.session.guard = self.guard
+
+    @property
+    def owner_session(self) -> str | None:
+        """The one session allowed to drive this browser (the holder's space). See
+        claim_session."""
+        return self.spaces.holder.key
+
+    @owner_session.setter
+    def owner_session(self, key: str | None) -> None:
+        self.spaces.holder.key = key
+
+    @property
+    def owner_seen_at(self) -> float:
+        """When the owner last used the browser, for handing it on if they vanish."""
+        return self.spaces.holder.seen_at
+
+    @owner_seen_at.setter
+    def owner_seen_at(self, at: float) -> None:
+        self.spaces.holder.seen_at = at
 
 
 def _live_session_id() -> str:
@@ -134,12 +159,8 @@ async def _release_ownership(ctx: ServerContext, *, close: bool) -> None:
     holder's document is still loaded and can still start navigations, which the
     guard would judge, and charge, against whoever now holds the session.
     """
-    ctx.perms.revoke_all()
-    # A step the outgoing holder asked the user to do is not the incoming one's to inherit.
-    ctx.collab.end_user_turn()
-    # Captures of the outgoing holder's pages are theirs, like the grants.
-    if ctx.snapshots is not None:
-        ctx.snapshots.clear()
+    # Grants, the user's turn and the captures: everything the holder's space earned.
+    ctx.spaces.holder.release()
     if close:
         await ctx.session.stop()
     ctx.owner_session = None

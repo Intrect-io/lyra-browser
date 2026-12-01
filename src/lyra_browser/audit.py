@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +36,8 @@ class AuditLog:
         # Each record is also written, unprefixed, as one JSON line on stderr —
         # for hosts whose disk is ephemeral but whose stderr is collected.
         self._mirror_stderr = mirror_stderr
+        # The space a row belongs to (see spaces.Space.tag); set by ServerContext.
+        self.space_tag: Callable[[], str | None] | None = None
 
     def record(
         self,
@@ -66,6 +68,8 @@ class AuditLog:
             entry["initiator"] = initiator
         if (batch := _BATCH.get()) is not None:
             entry["batch"] = dict(batch)
+        if self.space_tag is not None and (space := self.space_tag()) is not None:
+            entry["space"] = space
         line = json.dumps(entry, ensure_ascii=False)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
