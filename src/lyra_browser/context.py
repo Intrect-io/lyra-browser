@@ -118,6 +118,8 @@ class ServerContext:
             self.downloads.owner_of = lambda page: (
                 owner.key if (owner := spaces.owner_of_page(page)) is not None else None
             )
+            # The console and network log too: each space reads its own tabs' entries.
+            self.devtools.owner_of = self.downloads.owner_of
         self.audit.space_tag = lambda: space.tag if (space := self.space()) else None
         # The session puts this on every tab it adopts.
         self.session.download_handler = self.downloads.on_download

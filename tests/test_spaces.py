@@ -280,13 +280,15 @@ def _spaces_ctx(tmp_path, page):
     )
 
 
-async def test_reading_the_shared_logs_is_off_with_spaces(tmp_path, page, tools_of):
+async def test_a_call_with_no_space_reads_an_empty_log(tmp_path, page, tools_of):
+    """The log is read per space (test_spaces_devtools.py): no space, no entries."""
     ctx = _spaces_ctx(tmp_path, page)
     assert ctx.config.guard_backend == "cdp", "spaces take the cdp guard"
     tools = await tools_of(ctx)
     for name in ("console_messages", "network_requests", "export_har"):
         result = await tools[name]()
-        assert result["status"] == "unavailable_with_spaces", (name, result)
+        assert result["status"] in ("ok", "console_off"), (name, result)
+        assert not result.get("entries"), (name, result)
 
 
 def test_each_space_has_its_own_takeover_and_user_turn(tmp_path, page):
