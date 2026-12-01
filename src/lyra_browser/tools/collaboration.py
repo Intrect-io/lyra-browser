@@ -37,22 +37,6 @@ _HIGHLIGHT_JS = """
 """
 
 
-def _not_in_spaces(ctx: ServerContext, tool: str) -> dict | None:
-    """With spaces on, the user's turn and a takeover are not yet kept per space: one
-    session handing the browser over would wave through another's navigations. Until
-    they are, these tools refuse there rather than share them out."""
-    if not ctx.spaces.concurrent:
-        return None
-    ctx.audit.record(tool, status="unavailable_with_spaces")
-    return {
-        "status": "unavailable_with_spaces",
-        "reason": "This server serves several sessions at once (LYRA_BROWSER_SPACES), and "
-        "handing the browser to the user is not available there yet.",
-        "hint": "Stop and report that this step needs the user, or ask the operator to run "
-        "this task on a server without spaces.",
-    }
-
-
 def _unattended(reason: str, hint: str) -> dict:
     """Envelope for a collaboration tool called when no human is watching."""
     return {"status": "unattended", "reason": reason, "hint": hint}
@@ -106,8 +90,6 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         Requires an attended (headful) session — in headless mode there is no
         user to ask, so this returns ``unattended`` rather than making you wait.
         """
-        if (refused := _not_in_spaces(ctx, "ask_user_to_do")) is not None:
-            return refused
         if not ctx.config.attended:
             ctx.audit.record(
                 "ask_user_to_do",
@@ -152,8 +134,6 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         refused and no state changes: blocking every mutation while waiting for a
         user who cannot see the window would deadlock the run.
         """
-        if (refused := _not_in_spaces(ctx, "request_takeover")) is not None:
-            return refused
         if not ctx.config.attended:
             ctx.audit.record("request_takeover", {"reason": reason}, status="unattended")
             return _unattended(
@@ -192,8 +172,6 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         this still succeeds — the release is recorded as the model's own
         assertion, which is what ``consent_channel=legacy`` in the audit means.
         """
-        if (refused := _not_in_spaces(ctx, "resume_after_takeover")) is not None:
-            return refused
         page, err = await acquire_page(ctx)
         if err:
             return err

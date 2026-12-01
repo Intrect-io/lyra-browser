@@ -101,6 +101,14 @@ asks through MCP elicitation and never falls back to the model's own
 other `LYRA_BROWSER_*` variable from the README works through your shell
 environment, which the server inherits.
 
+`LYRA_BROWSER_SPACES=1` lets one server serve several MCP sessions at once, each in
+a space of its own (its tabs and window, approvals and hand-offs; cookies and the
+profile are shared). It does not join up Claude Code sessions that each start
+their own plugin server over stdio: those still meet on the one profile, and the
+second gets a private one (`profile: "instance"`). To share one browser between
+sessions, run `LYRA_BROWSER_SPACES=1 lyra-browser --http` once and connect each
+client to its URL. See the README's Spaces section.
+
 ## What a session looks like
 
 The `claude -p` gate below measured consent, denial and image delivery. The

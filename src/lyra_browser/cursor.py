@@ -216,8 +216,17 @@ async def out_of_frame(ctx: Any, page: Any):
 
 
 async def hide_current(ctx: Any) -> None:
-    """Hide the cursor on the session's current page, without claiming the session."""
-    page = getattr(ctx.session, "_page", None)
+    """Hide the cursor on the caller's current page, without claiming the session.
+
+    With spaces on that is the caller's space's tab: another session's cursor is not
+    this call's to touch.
+    """
+    spaces = getattr(ctx, "spaces", None)
+    if spaces is not None and spaces.concurrent:
+        space = spaces.caller()
+        page = space.page if space is not None else None
+    else:
+        page = getattr(ctx.session, "_page", None)
     if page is not None:
         await hide(ctx, page)
 

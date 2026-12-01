@@ -433,6 +433,8 @@ class NavigationGuard:
         # Refusals are then counted per space, so one space never reads another's.
         self.key_of: Callable[[Any], str | None] | None = None
         self.target_attached: Callable[[str, str | None], Any] | None = None
+        # Spaces on: the takeover and user-turn state of a session's space.
+        self.collab_of: Callable[[str | None], CollaborationState | None] | None = None
         self._refusals_by: dict[str, int] = {}
         self._hop_by: dict[str, str] = {}
         self._pending: set[asyncio.Future] = set()
@@ -548,11 +550,10 @@ class NavigationGuard:
                 key=None,
             )
             return self._refuse(intent, None)
-        # The user's turn belongs to the one session that handed over; with spaces on it
-        # is not shared out (the collaboration tools are off there), so it never applies.
-        driver = (
-            self._collab.user_driving if self._collab is not None and self.key_of is None else ""
-        )
+        # The user's turn is the space's that handed over (spaces on: the owner of the tab
+        # the request came from), and waves through that space's tabs alone.
+        collab = self.collab_of(key) if self.collab_of is not None else self._collab
+        driver = collab.user_driving if collab is not None else ""
         if driver:
             # The user is driving. Grants record what the *agent* may do; measuring a
             # person against them refuses them their own browser, during the very
