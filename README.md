@@ -270,6 +270,13 @@ tools cannot be steps, and neither can `capture=true`.
   is budgeted, guarded (a card number typed in a step is refused) and traced as a call
   of its own, with the same `batch`.
 
+Measured 2026-12-01 by `scripts/verify_steps_e2e.py` (loopback, Chrome 157.0.8103.38,
+headless, `native` and Playwright 1.65.2 drivers): a five-step fill whose last step is
+a declared, approved submission sends exactly that form; an undeclared submission in
+step 3 is answered `blocked_by_policy` with `stopped.index` 2 and the site never hears
+from steps 4 and 5 (route and cdp guards); a step needing an approval nobody gave stops
+the batch with its index; a disallowed tool refuses the batch before step 1 runs.
+
 ### Waiting: `wait_for`
 
 `wait_for` holds until the page is ready instead of a sleep — or a click used to
