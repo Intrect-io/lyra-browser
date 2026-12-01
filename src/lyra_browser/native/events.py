@@ -62,6 +62,14 @@ class Request:
         self.encoded_bytes: int | None = None
         self._response: ObservedResponse | None = None
         self._page = page
+        self._frame_id: str = params.get("frameId", "")
+        # A document request whose loader is its own is a navigation (CDP's rule, as
+        # Playwright's ``is_navigation_request``); a redirect hop keeps the loader.
+        self._navigation = (
+            params.get("type") == "Document"
+            and bool(params.get("loaderId"))
+            and params.get("loaderId") == params.get("requestId")
+        )
 
     def _since_start_ms(self, timestamp: float) -> float:
         if not self._started or not timestamp:
@@ -83,6 +91,19 @@ class Request:
 
     async def all_headers(self) -> dict[str, str]:
         return dict(self.headers)
+
+    def is_navigation_request(self) -> bool:
+        """Playwright's: whether this request loads a frame's document."""
+        return self._navigation
+
+    @property
+    def frame(self) -> Any:
+        """The frame that sent it (Playwright's ``request.frame``)."""
+        if self._page is None or not self._frame_id:
+            raise ValueError("this request has no frame (a service worker's, say)")
+        from .page import NativeFrame
+
+        return NativeFrame(self._page, self._frame_id)
 
     async def response(self) -> ObservedResponse | None:
         return self._response

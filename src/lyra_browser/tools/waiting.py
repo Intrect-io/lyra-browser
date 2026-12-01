@@ -22,6 +22,7 @@ from fastmcp import FastMCP
 from .. import evidence
 from ..context import ServerContext, acquire_page
 from ..origin import loggable_url
+from .pending import timed_out
 
 # The ceiling on one wait, whatever the caller asks for. It is ours, not the
 # driver's: a model that asks for an hour must not park a tool call (and the MCP
@@ -101,16 +102,6 @@ def _problem(conditions: dict[str, str], state: str, timeout_ms: int) -> tuple[s
         # Below 1 is not "no wait": the driver reads 0 as "never time out".
         return "", _error(f"timeout_ms must be 1 to {_MAX_TIMEOUT_MS}.", timeout_ms)
     return kind, None
-
-
-def _timed_out(exc: BaseException) -> bool:
-    """Whether the driver gave up waiting.
-
-    By class name rather than ``isinstance``: playwright and its patchright fork
-    each define a ``TimeoutError`` of their own, and importing either here would
-    pin the driver before the session has chosen one.
-    """
-    return any(cls.__name__ == "TimeoutError" for cls in type(exc).__mro__)
 
 
 def _first_line(exc: BaseException) -> str:
@@ -235,7 +226,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         try:
             await _wait(page, kind, value, state, limit)
         except Exception as exc:  # noqa: BLE001 — the driver's verdict, reported not raised
-            if _timed_out(exc):
+            if timed_out(exc):
                 waited_ms = round((time.monotonic() - started) * 1000)
                 ctx.audit.record("wait_for", logged, status="timeout")
                 return {

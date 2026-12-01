@@ -19,6 +19,7 @@ from ..origin import parse_origin
 from ..permission import Capability
 from ..profile_import import read_sidecar
 from ..profile_onboard import offer_first_run, sync_on_open
+from .pending import PendingNavigation, timed_out
 from .scope import released, require
 
 # How long a navigation waits, by Playwright's own names. ``domcontentloaded``
@@ -26,6 +27,16 @@ from .scope import released, require
 # connection open forever (analytics, long-poll) never reaches ``networkidle``.
 # A page that draws itself after loading is ``wait_for``'s job, not this one's.
 _WAIT_UNTIL = ("domcontentloaded", "load", "networkidle", "commit")
+
+# How long navigate waits for ``wait_until``. The default is the driver's own (30 s); a
+# caller that knows a site is slow may wait longer, never without end.
+NAVIGATE_TIMEOUT_MS = 30_000
+MAX_NAVIGATE_TIMEOUT_MS = 120_000
+
+_ARRIVED_HINT = (
+    "The page arrived but had not reached wait_until={wait!r} after {ms}ms; what has loaded "
+    "can be read now. wait_for waits for something specific."
+)
 
 
 def _bad_wait_until(wait_until: str) -> dict | None:
@@ -255,6 +266,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         confirm: bool = False,
         wait_until: str = "domcontentloaded",
         download: bool = False,
+        timeout_ms: int = NAVIGATE_TIMEOUT_MS,
     ) -> dict:
         """Navigate the shared window to a URL.
 
@@ -277,9 +289,15 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         without it the download is cancelled and answered ``download_blocked``, so
         repeat the call with ``download=true``. The permission pays for one file and
         ends with the call.
+
+        ``timeout_ms`` (default 30000, max 120000) bounds the wait. A server that has not
+        answered by then is answered ``timeout`` with ``pending_url``: the load is stopped
+        and the tab stays on (and can read) the page it was on. A page that arrived but
+        never reached ``wait_until`` is also ``timeout``, without ``pending_url``.
         """
         if (invalid := _bad_wait_until(wait_until)) is not None:
             return invalid
+        budget = max(1, min(timeout_ms, MAX_NAVIGATE_TIMEOUT_MS))
         page, err = await acquire_page(ctx)
         if err:
             return err
@@ -307,10 +325,13 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         async with released(ctx, bought):
             refused_before = ctx.guard.refusals if ctx.guard else 0
             watch = ctx.downloads.watch(bought, declared=download, start_budget_s=EVENT_WAIT_S)
+            pending = PendingNavigation(page).start()
             async with watch:
                 try:
                     response = await wait_unless_refused(
-                        ctx.guard, page.goto(url, wait_until=wait_until), refused_before
+                        ctx.guard,
+                        page.goto(url, wait_until=wait_until, timeout=budget),
+                        refused_before,
                     )
                 except Exception as exc:  # noqa: BLE001
                     turned_away = ctx.guard is not None and ctx.guard.refusals > refused_before
@@ -320,10 +341,20 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                                 "navigate", {"url": url}, status="download_started", **audit_kw
                             )
                             return await _download_result(watch, page, url)
+                        if timed_out(exc):
+                            result = {"status": "timeout", "url": page.url}
+                            if not await pending.stop_into(
+                                ctx, result, tool="navigate", timeout_ms=budget, asked=url
+                            ):
+                                result["hint"] = _ARRIVED_HINT.format(wait=wait_until, ms=budget)
+                            ctx.audit.record("navigate", {"url": url}, status="timeout", **audit_kw)
+                            return result
                         # Not ours: a site that went away, a real error.
                         raise
                     ctx.audit.record("navigate", status="blocked_by_policy")
                     return refused_envelope(page.url, redirected_to=ctx.guard.refused_hop)
+                finally:
+                    pending.stop()
             if hop := await _refused_redirect(ctx, refused_before):
                 ctx.audit.record("navigate", status="blocked_by_policy")
                 return refused_envelope(page.url, redirected_to=hop)

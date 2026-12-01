@@ -146,6 +146,11 @@ to an audience, cannot be recalled.
 
   Input values are never shown. The reply carries `elements` and `refs`, plus
   `in_viewport` (on-screen elements come first) on Playwright 1.60+.
+  `read_page(mode="tree", scope="viewport")` lists only what is on screen now and
+  counts what lies under it in `below_viewport` (scroll to reach those); on a long
+  page that is a fraction of the whole tree. A driver that gives no geometry
+  answers `scope_applied: false` with the whole tree. `scope="viewport"` in text
+  mode, or any scope but `page`/`viewport`, is an `error`.
 
 `selector` limits either mode to one region (first match; `not_found` at once
 when nothing matches). `offset` and `max_chars` page through long output:
@@ -180,7 +185,7 @@ Both fail fast and explain, instead of holding the call for Playwright's 30s:
 |---|---|
 | `not_found` | Nothing matches the selector, even after up to ~3s for a page that builds its controls late |
 | `hidden` / `disabled` | The match is in the page but stayed invisible / disabled for that window (present-but-not-ready controls are re-checked until ready, so a button enabled 0.8s after load still works) |
-| `timeout` | The action outran `timeout_ms`. The click may have landed (a navigation it started can still be loading) — look at `get_url`/`read_page` before repeating it |
+| `timeout` | The action outran `timeout_ms`. The click may have landed — look at `get_url`/`read_page` before repeating it. When it started a navigation the server never answered, the reply also names it (`pending_url`) and that load is stopped (`stopped: true`), so the tab stays on, and can read, the page it was on (see [A navigation that never commits](#a-navigation-that-never-commits)) |
 | `element_not_actionable` | Covered by another element (the hint names it), detached, read-only, not a text field, unstable or outside the viewport |
 | `page_closed` | The tab died under the call (a popup that closed itself, a closed window) |
 
@@ -282,6 +287,35 @@ driver announced a download the browser never reported does it answer
 `{"status": "download_started", "url", "requested_url", "hint"}`; this server then wrote
 no file to the download dir. If the page that answered is a bot check, `navigate`
 answers `status: "challenge"`; see [Bot checks](#bot-checks-challenge).
+
+### A navigation that never commits
+
+While a main-frame navigation is pending, Chrome does not let the page's own
+context answer: a tool that merely gave up waiting would leave a tab whose next
+`read_page` hangs with it. So a tool that gives up on such a navigation stops it.
+
+- `navigate` waits at most `timeout_ms` (default 30000, at most 120000). A server
+  that has not answered by then gets
+  `{"status": "timeout", "url", "pending_url", "stopped": true, "hint"}`: the load is
+  stopped (CDP `Page.stopLoading`) and `url` is the page the tab is still on. A
+  page that arrived but never reached `wait_until` is also `timeout`, without
+  `pending_url`: what has loaded can be read.
+- `click`, `press_key` and the other actions answer `timeout` as before; when the
+  action started a navigation that never committed, the reply adds `pending_url`
+  and `stopped` the same way. Its hint says how to go on: `navigate` to
+  `pending_url` with a larger `timeout_ms`, or repeat the action when it sent a
+  form (navigating would not send it again).
+- `stopped: false` means the stop itself failed; the hint says the tab may not
+  answer until that navigation ends.
+
+Measured 2026-12-01 by `scripts/verify_stall_e2e.py` (a loopback `/hang` that
+answers nothing; Chrome 157.0.8103.38, headless, `native` and Playwright 1.65.2
+drivers, route and cdp guards): `navigate(timeout_ms=3000)` and
+`click(timeout_ms=3000)` answer within the budget plus 5 s, `read_page` reads the
+previous page within 5 s after either, a response released afterwards does not
+move the tab, and the next action works. Before this, on the same gate, the click
+answered `timeout` in time but the next `read_page` was still blocked 10 s later,
+on both drivers, and `navigate` had no budget but the driver's 30 s.
 
 ### Bot checks: `challenge`
 

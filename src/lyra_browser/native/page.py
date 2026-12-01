@@ -544,7 +544,16 @@ class NativePage:
         params: dict = {"url": url, "frameId": self.target_id}
         if referer:
             params["referrer"] = referer
-        result = await self._send("Page.navigate", params)
+        # Chrome answers Page.navigate only once the server has (the response decides
+        # whether this is a download), so a server that never answers would hold it past
+        # any deadline: the command itself is bounded by it.
+        left = deadline - asyncio.get_running_loop().time()
+        try:
+            result = await self._send(
+                "Page.navigate", params, timeout=None if left == float("inf") else max(left, 0)
+            )
+        except TimeoutError:
+            raise timeout_error(api, self._timeout_ms, log) from None
         error_text = result.get("errorText")
         if error_text:
             if await self._context._download_started(self, downloads_before):
@@ -1015,6 +1024,16 @@ class NativeFrame:
     def __init__(self, page: NativePage, frame_id: str) -> None:
         self.page = page
         self.id = frame_id
+
+    # Made fresh on every read (``page.main_frame``), so the same frame compares equal by
+    # what it names, the way Playwright's one object per frame does by identity.
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, NativeFrame):
+            return NotImplemented
+        return self.page is other.page and self.id == other.id
+
+    def __hash__(self) -> int:
+        return hash((id(self.page), self.id))
 
     @property
     def url(self) -> str:
