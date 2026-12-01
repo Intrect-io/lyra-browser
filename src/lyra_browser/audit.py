@@ -68,7 +68,13 @@ class AuditLog:
             entry["initiator"] = initiator
         if (batch := _BATCH.get()) is not None:
             entry["batch"] = dict(batch)
-        if self.space_tag is not None and (space := self.space_tag()) is not None:
+        # A row that names its own space (the guard's verdict, attributed by the tab the
+        # request came from) is that space's. The caller's space is only the fallback: the
+        # guard runs in a task whose context is that of whoever started the browser.
+        own = args.get("space") if isinstance(args, dict) else None
+        if isinstance(own, str) and own:
+            entry["space"] = own
+        elif self.space_tag is not None and (space := self.space_tag()) is not None:
             entry["space"] = space
         line = json.dumps(entry, ensure_ascii=False)
         try:

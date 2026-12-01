@@ -47,3 +47,19 @@ def test_mirror_survives_an_unwritable_file(tmp_path, capsys):
     log = AuditLog(blocker / "audit.jsonl", mirror_stderr=True)
     log.record("navigate", {"url": "u"})
     assert json.loads(capsys.readouterr().err)["tool"] == "navigate"
+
+
+def test_a_row_that_names_its_space_keeps_it_over_the_callers(tmp_path):
+    """The guard's verdict carries the space of the tab the request came from. It runs in
+    a task whose context is that of whoever started the browser, so the caller's tag would
+    name the wrong space (measured with two real Claude Code sessions, 2026-12-02)."""
+    import json
+
+    from lyra_browser.audit import AuditLog
+
+    log = AuditLog(tmp_path / "audit.jsonl")
+    log.space_tag = lambda: "s-first"
+    log.record("navigation", {"url": "https://b.example/", "space": "s-second"})
+    log.record("navigate", {"url": "https://a.example/"})
+    rows = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert [row["space"] for row in rows] == ["s-second", "s-first"]
