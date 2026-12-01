@@ -15,17 +15,19 @@ from urllib.parse import urldefrag
 from ..enforcement import stop_loading
 from ..origin import parse_origin
 
-_PENDING_HINT = (
+_STOPPED = (
     "The navigation to pending_url had not committed after {ms}ms and was stopped: the tab "
-    "is still on url and can be read and used. If that site is only slow, {retry}."
+    "is still on url and can be read and used. "
 )
-# navigate can simply be repeated; an action may have sent a form, which navigating would not.
+# navigate can simply be repeated. An action was delivered and started the load, so the
+# way to reach a slow page is navigate; only a form it sent is lost that way.
 _RETRY = {
-    "navigate": "navigate there again with a larger timeout_ms",
+    "navigate": "If that site is only slow, navigate there again with a larger timeout_ms.",
 }
 _RETRY_ACTION = (
-    "navigate to pending_url with a larger timeout_ms, or — when the action sent a form, "
-    "which navigating would not repeat — do it again with a larger timeout_ms"
+    "The action was delivered. Do not click again or press again to retry a slow page: "
+    "navigate to pending_url with a larger timeout_ms. Only when it sent a form (navigating "
+    "would not resend it) repeat it, with a larger timeout_ms."
 )
 _NOT_STOPPED_HINT = (
     "The navigation to pending_url had not committed after {ms}ms and could not be stopped "
@@ -118,7 +120,6 @@ class PendingNavigation:
             return True
         reply["stopped"] = True
         reply["url"] = getattr(self._page, "url", reply.get("url", ""))
-        retry = _RETRY.get(tool, _RETRY_ACTION)
-        reply["hint"] = _PENDING_HINT.format(ms=timeout_ms, retry=retry)
+        reply["hint"] = _STOPPED.format(ms=timeout_ms) + _RETRY.get(tool, _RETRY_ACTION)
         ctx.audit.record(tool, status="pending_navigation", detail="stopped", origin=origin)
         return True

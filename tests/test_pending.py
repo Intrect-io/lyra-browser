@@ -133,6 +133,7 @@ async def test_an_action_timeout_stops_the_navigation_it_started(make_ctx, page)
     assert result["status"] == "timeout"
     assert result["pending_url"] == SLOW
     assert result["stopped"] is True
+    assert "Do not click again" in result["hint"], "the click landed: a retry is not harmless"
     assert "form" in result["hint"], "an action may have sent a form: say how to repeat it"
     assert ("cdp", "Page.stopLoading") in page.calls
     assert not page.listeners.get("request"), "the watch is removed with the action"

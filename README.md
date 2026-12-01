@@ -308,6 +308,10 @@ context answer: a tool that merely gave up waiting would leave a tab whose next
 - `stopped: false` means the stop itself failed; the hint says the tab may not
   answer until that navigation ends.
 
+This changes one earlier behaviour: a page that was only slow used to go on
+loading after the action's `timeout_ms` had run out (with the tab unreadable
+meanwhile). It is now stopped; `navigate(pending_url, timeout_ms=...)` reaches it.
+
 Measured 2026-12-01 by `scripts/verify_stall_e2e.py` (a loopback `/hang` that
 answers nothing; Chrome 157.0.8103.38, headless, `native` and Playwright 1.65.2
 drivers, route and cdp guards): `navigate(timeout_ms=3000)` and
