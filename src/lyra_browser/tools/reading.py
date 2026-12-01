@@ -35,6 +35,7 @@ from ..challenge import hint_for, observe
 from ..context import ServerContext, acquire_page
 
 _MODES = frozenset({"text", "tree"})
+_SCOPES = frozenset({"page", "viewport"})
 
 # --------------------------------------------------------------------------
 # Structural snapshot: the AI aria snapshot, reduced to what can be acted on
@@ -353,6 +354,18 @@ def compact_snapshot(raw: str, *, refs: bool, viewport: tuple[float, float] | No
     near = [element for element in elements if element.in_view]
     far = [element for element in elements if not element.in_view]
     return Tree(near + far, in_viewport=len(near))
+
+
+def below_viewport(tree: Tree, height: float) -> int:
+    """How many of the off-screen elements lie under the viewport (scrolling down reaches them).
+
+    The rest are above it or beside it. An element without a box is not counted.
+    """
+    return sum(
+        1
+        for element in tree.elements[tree.in_viewport or 0 :]
+        if element.box is not None and element.box[1] >= height
+    )
 
 
 def _window(text: str, offset: int, max_chars: int, *, whole_lines: bool) -> tuple[str, int]:
@@ -717,6 +730,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         selector: str = "",
         offset: int = 0,
         links: bool = False,
+        scope: str = "page",
     ) -> dict:
         """Read the page as text, or as a map of what can be acted on.
 
@@ -743,6 +757,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         Playwright predates aria refs: lines then carry none, so address elements
         with ``role=link[name="Pricing"]`` or ``text=`` selectors.
 
+        ``scope="viewport"`` (tree mode) lists only what is on screen now, and
+        ``below_viewport`` counts the elements under it (scroll to reach them) —
+        cheaper than the whole page when the next step is on screen.
+        ``scope_applied: false`` means this driver gave no geometry, so the whole
+        tree came back.
+
         ``selector`` limits either mode to one region (first match); it returns
         ``not_found`` at once when nothing matches. ``offset`` and ``max_chars``
         page through long output: ``total_chars`` is its full length,
@@ -753,6 +773,14 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         """
         if mode not in _MODES:
             return {"status": "error", "reason": "mode must be 'text' or 'tree'.", "given": mode}
+        if scope not in _SCOPES:
+            return {
+                "status": "error",
+                "reason": "scope must be 'page' or 'viewport'.",
+                "given": scope,
+            }
+        if scope == "viewport" and mode != "tree":
+            return {"status": "error", "reason": 'scope="viewport" needs mode="tree".'}
         if offset < 0 or max_chars < 0:
             return {"status": "error", "reason": "offset and max_chars must not be negative."}
         page, err = await acquire_page(ctx, claim=False)
@@ -760,7 +788,13 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return err
         selector = selector.strip()
         root = page.locator(selector or "body").first
-        asked = {"mode": mode, "selector": selector, "offset": offset, "max_chars": max_chars}
+        asked = {
+            "mode": mode,
+            "selector": selector,
+            "offset": offset,
+            "max_chars": max_chars,
+            "scope": scope,
+        }
         # Counted first: a missing element must not cost the 30s a locator waits
         # for it to appear.
         try:
@@ -792,6 +826,15 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             extra = {"mode": "tree", "elements": len(tree.elements), "refs": refs}
             if tree.in_viewport is not None:
                 extra["in_viewport"] = tree.in_viewport
+            if scope == "viewport":
+                extra["scope"] = "viewport"
+                if tree.in_viewport is None or viewport is None:
+                    extra["scope_applied"] = False
+                else:
+                    shown = tree.elements[: tree.in_viewport]
+                    text = "".join(f"{element.line()}\n" for element in shown)
+                    extra["elements"] = len(shown)
+                    extra["below_viewport"] = below_viewport(tree, viewport[1])
         else:
             text = await root.inner_text()
             if links:

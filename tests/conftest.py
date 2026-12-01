@@ -237,6 +237,30 @@ class FakeBrowserContext:
         return list(self.cookie_jar)
 
 
+class FakeCDPSession:
+    """A raw DevTools session on a page; its commands land in the page's ``calls``.
+
+    Not offered by ``FakeBrowserContext`` by default (code that tries one falls back when
+    it is missing); a test that needs it sets ``page.context.new_cdp_session = cdp_for``.
+    """
+
+    def __init__(self, page: Any) -> None:
+        self.page = page
+
+    async def send(self, method: str, params: dict | None = None) -> dict:
+        self.page.calls.append(("cdp", method))
+        if method == "Page.stopLoading" and self.page.stop_fails:
+            raise RuntimeError("Target closed")
+        return {}
+
+    async def detach(self) -> None:
+        pass
+
+
+async def cdp_for(page: Any) -> FakeCDPSession:
+    return FakeCDPSession(page)
+
+
 class FakeRequest:
     """A Playwright Request as the network listeners see it."""
 
@@ -247,10 +271,13 @@ class FakeRequest:
         resource_type: str = "fetch",
         headers: dict | None = None,
         post_data: str | None = None,
+        frame: Any = None,
     ) -> None:
         self.url = url
         self.method = method
         self.resource_type = resource_type
+        # Set for a document request: the frame it loads (``page.main_frame`` for the tab).
+        self._frame = frame
         self.headers = headers or {"accept": "*/*", "cookie": "sid=s3cr3t"}
         self.post_data = post_data
         self.failure: str | None = None
@@ -258,6 +285,15 @@ class FakeRequest:
 
     async def all_headers(self) -> dict:
         return dict(self.headers)
+
+    def is_navigation_request(self) -> bool:
+        return self.resource_type == "document"
+
+    @property
+    def frame(self) -> Any:
+        if self._frame is None:
+            raise ValueError("no frame")
+        return self._frame
 
 
 class FakeResponse:
@@ -321,6 +357,11 @@ class FakePage:
         self.viewport_height = 800
         # Listeners added with on(), so a test can deliver an event with emit().
         self.listeners: dict[str, list] = {}
+        # A server that never answers: goto asks for the document, then times out.
+        self.goto_hangs = False
+        # Page.stopLoading fails (the target went away).
+        self.stop_fails = False
+        self.main_frame = object()
         # What page_performance and storage read, shaped like their scripts' results.
         self.perf_dump: dict = {
             "navigation": {"ttfb_ms": 12.5, "load_ms": 80.0},
@@ -511,8 +552,13 @@ class FakePage:
     async def title(self) -> str:
         return self._title
 
-    async def goto(self, url: str, wait_until: str | None = None) -> None:
+    async def goto(
+        self, url: str, wait_until: str | None = None, timeout: float | None = None
+    ) -> None:
         self.calls.append(("goto", url))
+        if self.goto_hangs:
+            self.emit("request", FakeRequest(url, resource_type="document", frame=self.main_frame))
+            raise TimeoutError(f"Page.goto: Timeout {timeout:g}ms exceeded.")
         if self.start_download(("goto", url)):
             raise RuntimeError(
                 f'Page.goto: Download is starting\nCall log:\n  - navigating to "{url}"'

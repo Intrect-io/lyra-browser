@@ -207,6 +207,24 @@ async def wait_unless_refused(
             task.add_done_callback(_drain)
 
 
+async def stop_loading(page: Any) -> None:
+    """Stop whatever the page's main frame is loading, leaving its document standing.
+
+    A CDP ``Page.stopLoading`` on a session opened for the purpose and detached after.
+    ``window.stop()`` cannot do it: the page's own context does not answer while a
+    main-frame navigation is pending (measured), which is exactly when this is needed.
+    Raises when the session cannot be opened or the command fails or takes too long.
+    """
+    session = await asyncio.wait_for(page.context.new_cdp_session(page), _STOP_BUDGET_S)
+    try:
+        await asyncio.wait_for(session.send("Page.stopLoading"), _STOP_BUDGET_S)
+    finally:
+        try:
+            await session.detach()
+        except Exception:  # noqa: BLE001 — the target may be gone already
+            pass
+
+
 @dataclass(frozen=True, slots=True)
 class Intent:
     """What a request is about to do, in permission terms.
@@ -705,11 +723,4 @@ class NavigationGuard:
 
     @staticmethod
     async def _send_stop(page: Any) -> None:
-        session = await asyncio.wait_for(page.context.new_cdp_session(page), _STOP_BUDGET_S)
-        try:
-            await asyncio.wait_for(session.send("Page.stopLoading"), _STOP_BUDGET_S)
-        finally:
-            try:
-                await session.detach()
-            except Exception:  # noqa: BLE001 — the target may be gone already
-                pass
+        await stop_loading(page)

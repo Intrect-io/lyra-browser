@@ -342,7 +342,7 @@ async def test_a_navigation_the_guard_did_not_refuse_still_raises(make_ctx, tool
     own refusal count is what separates them.
     """
 
-    async def explode(url, wait_until=None):
+    async def explode(url, wait_until=None, timeout=None):
         raise RuntimeError("Page.goto: net::ERR_ABORTED at https://start.example/file.zip")
 
     ctx = make_ctx()
@@ -356,7 +356,7 @@ async def test_a_navigation_the_guard_did_not_refuse_still_raises(make_ctx, tool
 async def test_a_navigation_the_guard_did_refuse_comes_back_as_an_envelope(
     make_ctx, tools_of, page
 ):
-    async def explode(url, wait_until=None):
+    async def explode(url, wait_until=None, timeout=None):
         ctx.guard.refusals += 1  # what the route handler does on a refusal
         raise RuntimeError("Page.goto: net::ERR_ABORTED at https://start.example/next")
 

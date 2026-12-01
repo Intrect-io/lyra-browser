@@ -205,6 +205,11 @@ def _ref_of(lines: list[str], pattern: str) -> str:
     raise AssertionError(f"no tree line matches {pattern!r}: {lines[:12]}")
 
 
+def _strip_ref(line: str) -> str:
+    """A tree line without its ref: two reads number the same elements differently."""
+    return line.split(" ", 1)[1] if line.startswith("aria-ref=") else line
+
+
 def _space(ref: str) -> str:
     """The part of ``aria-ref=f2e4`` before the element: which document the ref is from.
 
@@ -558,6 +563,63 @@ async def run_mode(base: str, *, headless: bool, driver: str) -> None:
         await page.wait_for_timeout(400)
         expect(VISITS == ["/go/real"], "the site received the visit the ref pointed at", VISITS)
         expect((await tools["get_url"]()).get("title") == "went real", "and the browser arrived")
+
+        # ---- scope="viewport": only what is on screen ------------------------------
+        await tools["navigate"](url=base + "links", confirm=True)
+        await page.evaluate("window.scrollTo(0, 0)")
+        whole = await read(mode="tree", max_chars=10**7)
+        seen = await read(mode="tree", scope="viewport", max_chars=10**7)
+        expect(
+            seen.get("scope") == "viewport" and "scope_applied" not in seen,
+            "scope=viewport is applied (the driver gives geometry)",
+            {k: v for k, v in seen.items() if k != "text"},
+        )
+        whole_lines = whole["text"].splitlines()
+        seen_lines = seen["text"].splitlines()
+        expect(
+            seen["elements"] == whole["in_viewport"] == len(seen_lines) > 0
+            and [_strip_ref(x) for x in seen_lines]
+            == [_strip_ref(x) for x in whole_lines[: whole["in_viewport"]]],
+            "it lists exactly the on-screen elements the whole tree puts first",
+            (seen["elements"], whole.get("in_viewport"), len(seen_lines)),
+        )
+        expect(
+            0 < seen["below_viewport"] <= len(whole_lines) - whole["in_viewport"],
+            "and counts what lies below the viewport",
+            (seen["below_viewport"], len(whole_lines), whole["in_viewport"]),
+        )
+        expect(
+            len(seen["text"]) < len(whole["text"]) / 2,
+            "which is a fraction of the whole tree on a long page",
+            (len(seen["text"]), len(whole["text"])),
+        )
+        height = await page.evaluate("window.innerHeight")
+        for line in seen_lines:
+            ref = line.split(" ", 1)[0]
+            if not ref.startswith("aria-ref="):
+                continue
+            box = await page.locator(ref).evaluate(
+                "e => { const r = e.getBoundingClientRect(); return [r.top, r.bottom]; }"
+            )
+            expect(
+                box[0] < height and box[1] > 0,
+                f"{line[:60]} really is on screen",
+                box,
+            )
+        await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+        await page.wait_for_timeout(200)
+        bottom = await read(mode="tree", scope="viewport", max_chars=10**7)
+        expect(
+            bottom["below_viewport"] == 0 and bottom["elements"] > 0,
+            "scrolled to the end, nothing is below and what is on screen is listed",
+            {k: v for k, v in bottom.items() if k != "text"},
+        )
+        expect(
+            (await read(scope="viewport")).get("status") == "error"
+            and (await read(mode="tree", scope="nearby")).get("status") == "error",
+            "scope=viewport needs tree mode, and an unknown scope is refused",
+        )
+        await page.evaluate("window.scrollTo(0, 0)")
 
         # ---- text paging and a region ----------------------------------------------
         await tools["navigate"](url=base + "long", confirm=True)
