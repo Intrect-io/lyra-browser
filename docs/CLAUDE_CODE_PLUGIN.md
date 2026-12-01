@@ -93,6 +93,7 @@ in your shell.
 | Consent timeout | `LYRA_BROWSER_CONSENT_TIMEOUT` | Seconds a dialog waits before the action counts as denied (default 300). |
 | Navigation guard backend | `LYRA_BROWSER_GUARD` | `route` or `cdp`; see the README's Guard backends. |
 | Headless | `LYRA_BROWSER_HEADLESS` | Unset: a window wherever one can open, and headless (`attended=false`) on Linux with no `DISPLAY`/`WAYLAND_DISPLAY` unless `lyra-browser vnc install` keeps a VNC display up there. Set to off, it asks for a window even there, and Chrome fails to launch without a reachable X server. |
+| Share one browser between sessions | `LYRA_BROWSER_SHARED` | Off (default): each session runs its own server. On: every session uses one browser through one shared server. See [Several sessions](#several-sessions-one-browser). |
 | X display | `LYRA_BROWSER_DISPLAY` | The display the window opens on, e.g. `:98`. Unset: the persistent VNC display, if its X socket exists (README, "A persistent VNC display"). |
 
 The consent channel is one of the two values above. With `elicit` the server
@@ -101,13 +102,40 @@ asks through MCP elicitation and never falls back to the model's own
 other `LYRA_BROWSER_*` variable from the README works through your shell
 environment, which the server inherits.
 
-`LYRA_BROWSER_SPACES=1` lets one server serve several MCP sessions at once, each in
-a space of its own (its tabs and window, approvals and hand-offs; cookies and the
-profile are shared). It does not join up Claude Code sessions that each start
-their own plugin server over stdio: those still meet on the one profile, and the
-second gets a private one (`profile: "instance"`). To share one browser between
-sessions, run `LYRA_BROWSER_SPACES=1 lyra-browser --http` once and connect each
-client to its URL. See the README's Spaces section.
+### Several sessions, one browser
+
+Each Claude Code session starts its own plugin server over stdio. Out of the box,
+the first one holds the profile. A second server gets a private profile without
+your logins, and `open_browser` reports `profile: "instance"`.
+
+Turn on **Share one browser between sessions** (`LYRA_BROWSER_SHARED=1`) and the
+sessions share one browser instead. The server a session starts becomes a thin
+stdio proxy (`lyra-browser --shared`). It connects to one lyra server per user and
+data dir, and starts that server when none is running. Each session gets a space of
+its own in the one logged-in browser: its tabs and window, its approvals, its
+hand-offs, its console and network log. Cookies and the profile are shared. See the
+README's Spaces section.
+
+- **Private channel.** The server listens on unix sockets in
+  `$XDG_RUNTIME_DIR/lyra-browser` (directory 0700, sockets 0600), never on a TCP
+  port. Without `XDG_RUNTIME_DIR` (as on macOS), the session says so on stderr and
+  runs its own server as before.
+- **Dialogs.** A permission dialog is shown in the session whose call asked. A
+  session whose client has no dialogs is treated as one; it does not borrow
+  another's.
+- **Bypass mode** applies per call. One session in bypassPermissions mode does not
+  lift the dialogs of another.
+- **Lifetime.** The first session's settings and environment configure the shared
+  server (the window or headless, the display, the options above). The server
+  stops once no session has been connected for `LYRA_BROWSER_SHARED_IDLE` seconds
+  (60 by default), and closes the browser. If it is killed, the next call of a
+  connected session starts a new one; that session's earlier approvals and tabs do
+  not carry over.
+- **Measured** by `scripts/verify_shared_e2e.py` (three real stdio clients on a
+  private socket dir and data dir) on both drivers. See the README for the numbers.
+
+Without the plugin, `LYRA_BROWSER_SPACES=1 lyra-browser --http` serves several HTTP
+clients the same way.
 
 ## What a session looks like
 
@@ -134,11 +162,12 @@ copied into the plugin cache) is likewise not yet exercised; only
   open, so you can watch and take over (`request_takeover`, or just use the
   window). The profile is `~/.lyra-browser/profile`, the same one the `generic`
   client uses: one logged-in browser per person per machine.
-- **Two sessions.** Each Claude Code session spawns its own server. The first
-  holds the profile lock; a second server gets a private instance profile
+- **Two sessions.** By default each Claude Code session spawns its own server. The
+  first holds the profile lock. A second server gets a private instance profile
   without logins, and `open_browser` reports `profile: "instance"`. Close the
-  browser in one session to hand it to the other, or let it idle out
-  (15 minutes by default).
+  browser in one session to hand it to the other, or let it idle out (15 minutes
+  by default). With **Share one browser between sessions** on, both use the one
+  browser, each in its own space ([Several sessions](#several-sessions-one-browser)).
 - **Server instructions.** Claude Code shows a server's instructions to the
   model only up to 4,096 characters. lyra's fit under that for every client
   (`tests/test_server.py` enforces it), and the plugin's `browser` skill

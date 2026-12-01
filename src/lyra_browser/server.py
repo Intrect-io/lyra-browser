@@ -166,6 +166,11 @@ def instructions_for(cfg: Config) -> str:
 
 
 def build_server(config: Config | None = None) -> FastMCP:
+    return build_server_with_context(config)[0]
+
+
+def build_server_with_context(config: Config | None = None) -> tuple[FastMCP, ServerContext]:
+    """The server and the context its tools share (``shared.py`` stops its browser)."""
     cfg = config or Config.from_env()
     ctx = ServerContext(
         config=cfg,
@@ -189,4 +194,4 @@ def build_server(config: Config | None = None) -> FastMCP:
     async def healthz(_request: Request) -> Response:
         return PlainTextResponse("ok")
 
-    return mcp
+    return mcp, ctx

@@ -1182,6 +1182,54 @@ window through and nothing of B's; A's takeover stands down A's tools, not B's; 
 spaces have separate windows headful; and with spaces off the second session still gets
 `session_conflict`.
 
+### Several stdio sessions: `lyra-browser --shared` (`LYRA_BROWSER_SHARED`)
+
+A client that starts its server over stdio, as Claude Code does once per session, gets
+a browser of its own, and the second gets a profile without the logins. With
+`--shared` (or `LYRA_BROWSER_SHARED=1`; the Claude Code plugin's option "Share one
+browser between sessions"), that process is only a stdio proxy. It connects to one
+server per user and data dir, with spaces on, and starts it when none answers. Each
+session is a space in the one browser (`src/lyra_browser/shared.py`).
+
+- **Channel.** Unix sockets in `$XDG_RUNTIME_DIR/lyra-browser` (directory 0700,
+  sockets 0600; a directory that is not this user's alone is refused). There is no
+  TCP port, so no other local user's process can reach the logged-in browser.
+  Without `XDG_RUNTIME_DIR` (macOS), the session says so on stderr and serves
+  itself alone, as without `--shared`.
+- **Consent.** Each session's dialogs go to that session. Toward the server, the
+  proxy declares only what its own client declared (elicitation, sampling, roots).
+  A client without dialogs is not handed one, and its calls do not fall back to the
+  model's own `confirm`.
+- **Bypass.** Claude Code's bypass field is carried per call: it lifts the dialog
+  for the call that carries it, not for the session or for others.
+- **Lifetime.** Each proxy holds a lifeline connection, which the kernel closes
+  however the proxy ends. The server exits when none has been held for
+  `LYRA_BROWSER_SHARED_IDLE` seconds (60), closing the browser. Starting and
+  stopping share one lock, so two sessions never start two servers, and a stale
+  socket from a killed server is cleared. If the server dies under a connected
+  session, that session's next call waits for a new one in a new browser. Its old
+  approvals and tabs are gone with the old browser.
+- **Configuration.** The first session's flags and environment configure the server
+  for everyone who joins it.
+
+Measured 2026-12-02 by `scripts/verify_shared_e2e.py`: three real stdio clients
+(`python -m lyra_browser --shared`) on a private socket dir and data dir, Chrome
+157.0.8103.38, `native` and Playwright 1.65.2 drivers, headless. 29 checks, all
+passing on both drivers:
+
+- The first session started the server in 1.6 to 1.7 s.
+- One server and one Chrome served all three, all on the shared profile.
+- A's dialog approved A's navigation and B's declined B's. The client without
+  elicitation was never shown one: the audit gives elicit/approved, elicit/declined,
+  and "declares no elicitation", each in its own space.
+- B could not list or switch to A's tab.
+- The bypass field lifted A's dialog for that call only.
+- A screenshot's image block came through the proxy.
+- With every session gone, the server exited within 8 s, its sockets and Chrome with
+  it.
+- After `kill -9` a connected session's next call worked in a new server, and so did
+  a new session starting on the stale socket.
+
 ## Guard backends
 
 Enforcement has to see every document request before it leaves the browser. There
@@ -1552,6 +1600,8 @@ throwaway keyring.
 | `LYRA_BROWSER_CONSENT_TIMEOUT` | `300` | Seconds a prompt waits for an answer before it counts as a denial (`timed out waiting for the user`). The tool call is held that long, so for an unattended Hermes gateway set it lower — e.g. `60`. |
 | `LYRA_BROWSER_RELEASE_GRACE` | `2` | Seconds before a finished action's unused single-use scope is reclaimed. |
 | `LYRA_BROWSER_STEPS_REPLY` | `compact` | `full`: `run_steps` lists every step's whole reply instead of the brief form. See `run_steps`. |
+| `LYRA_BROWSER_SHARED` | off | On (or `lyra-browser --shared`): a stdio server becomes a proxy to one per-user server (spaces on) that every session of the same data dir shares, started if absent. See Spaces, "Several stdio sessions". |
+| `LYRA_BROWSER_SHARED_IDLE` | `60` | Seconds the shared server stays up after its last session has gone. |
 | `LYRA_BROWSER_SPACES` | off | On: serve several MCP sessions at once, each in its own space (tabs, grants, hand-off, window) of the one browser; takes the `cdp` guard. See Spaces. |
 | `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` | `900` | Seconds a session may hold the browser without using it. Handing it on closes the window. |
 | `LYRA_BROWSER_CAPTURE_DIR` | — | Where `screenshot`/`read_image` write PNGs. Default: hermes `$HERMES_HOME/cache/browser` (where Hermes' vision may read), else `<data_dir>/captures`. |
