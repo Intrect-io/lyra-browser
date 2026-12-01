@@ -188,16 +188,17 @@ def _events(stdout: str) -> list[dict]:
 
 
 def _space_of(data_dir: Path, path: str) -> str:
-    """The space tag of the audited navigation that loaded ``path``."""
+    """The space the guard attributed the navigation that loaded ``path`` to."""
     audit = data_dir / "audit.jsonl"
     if not audit.exists():
         return ""
     for line in audit.read_text(encoding="utf-8").splitlines():
         with contextlib.suppress(ValueError):
             row = json.loads(line)
-            url = str((row.get("args") or {}).get("url", ""))
-            if row.get("tool") == "navigation" and url.endswith(path) and row.get("space"):
-                return str(row["space"])
+            args = row.get("args") or {}
+            url = str(args.get("url", ""))
+            if row.get("tool") == "navigation" and url.endswith(path) and args.get("space"):
+                return str(args["space"])
     return ""
 
 
@@ -225,7 +226,7 @@ def _commit() -> str:
     return "unknown"
 
 
-def _session(name, proc, log: Path, started: float, word: str, data_dir: Path) -> dict:
+def _session(name, proc, log: Path, seconds: float, word: str, data_dir: Path) -> dict:
     stdout, stderr = proc.communicate()
     final = final_result(_events(stdout))
     if not final:
@@ -236,7 +237,7 @@ def _session(name, proc, log: Path, started: float, word: str, data_dir: Path) -
         "success": f"WORD={word}" in reply.replace(" ", ""),
         "space": _space_of(data_dir, f"/{name.lower()}"),
         "elicitations": sum(1 for line in log.read_text().splitlines() if line),
-        "seconds": round(time.monotonic() - started, 1),
+        "seconds": round(seconds, 1),
         "cost_usd": final.get("total_cost_usd"),
         "reply": reply[-200:],
     }
@@ -264,12 +265,18 @@ def run(binary: str, model: str, out: Path, keep: bool) -> dict:
             )
             procs[name] = (_start(binary, env, prompt, settings, model), log, time.monotonic())
         most_servers = most_chrome = 0
+        ended: dict[str, float] = {}
         while any(p.poll() is None for p, _, _ in procs.values()):
+            for name, (proc, _, _) in procs.items():
+                if proc.poll() is not None:
+                    ended.setdefault(name, time.monotonic())
             most_servers = max(most_servers, len(servers_of(data_dir)))
             most_chrome = max(most_chrome, len(browsers_on(data_dir / "profile")))
             time.sleep(0.5)
         sessions = [
-            _session(name, proc, log, started, words[name], data_dir)
+            _session(
+                name, proc, log, ended.get(name, time.monotonic()) - started, words[name], data_dir
+            )
             for name, (proc, log, started) in procs.items()
         ]
         record = {
