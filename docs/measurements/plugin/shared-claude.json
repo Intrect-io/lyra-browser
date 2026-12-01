@@ -1,6 +1,6 @@
 {
   "date": "2026-12-01",
-  "lyra_commit": "07d5969a792f",
+  "lyra_commit": "b715ae279ef1",
   "claude_version": "2.1.334 (Claude Code)",
   "model": "haiku",
   "chrome_version": "Google Chrome 157.0.8103.38",
@@ -15,20 +15,20 @@
     {
       "task": "read the heading of /a",
       "success": true,
-      "space": "s-90428a2a",
+      "space": "s-9aaa3fee",
       "elicitations": 2,
-      "seconds": 9.2,
-      "cost_usd": 0.001189815,
-      "reply": "WORD=a-164540-lantern"
+      "seconds": 8.5,
+      "cost_usd": 0.00258319,
+      "reply": "WORD=a-0de7cf-lantern"
     },
     {
       "task": "read the heading of /b",
       "success": true,
-      "space": "s-ef37e79f",
+      "space": "s-dca46c37",
       "elicitations": 2,
-      "seconds": 9.2,
-      "cost_usd": 0.001191065,
-      "reply": "WORD=b-b982a8-lantern"
+      "seconds": 7.9,
+      "cost_usd": 0.00244897,
+      "reply": "WORD=b-21239e-lantern"
     }
   ]
 }

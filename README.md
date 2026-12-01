@@ -1298,8 +1298,9 @@ The same, with the client it is for: `scripts/verify_shared_claude_e2e.py` ran t
 concurrent `claude -p` sessions (Claude Code 2.1.334, model haiku) on 2026-12-02. The
 result is in `docs/measurements/plugin/shared-claude.json`.
 
-- Setup: the plugin was installed and its option set the way a person does it, in a
-  private `CLAUDE_CONFIG_DIR`. Each session had its own approving Elicitation hook.
+- Setup: the plugin was loaded with `--plugin-dir`, and its option set the way a person
+  does it (`claude plugin configure ... --values-stdin`) in a private
+  `CLAUDE_CONFIG_DIR`. Each session had its own approving Elicitation hook.
 - Each session read the word on its own loopback page.
 - One server and one Chrome served both, in two distinct spaces by the guard's
   attribution. Each session's two consent forms reached its own hook.
