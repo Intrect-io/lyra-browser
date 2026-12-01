@@ -574,6 +574,9 @@ class BrowserSession:
         # session adopts, so a run can listen to its requests and console. A plain
         # list of callables, like download_handler, so this module need not know why.
         self.page_observers: list[Any] = []
+        # Installed by ServerContext with spaces on: told of every tab the browser opens,
+        # instead of the session making it the active tab (see spaces.py).
+        self.on_new_tab: Any = None
         # What an observer raised, if any: an observer must not take the tab down,
         # but a listener that silently never attached would be a quiet lie in the run.
         self.observer_errors: list[str] = []
@@ -982,7 +985,12 @@ class BrowserSession:
         """
         self._watch_downloads(page)
         self._observe(page)
-        self._page = page
+        if self.on_new_tab is not None:
+            # Spaces on: a new tab is whoever opened it's, not the browser's next active
+            # tab — the context decides (see spaces.py).
+            self.on_new_tab(page)
+        else:
+            self._page = page
         if self._active_driver == "native" and self._cdp_guard is not None:
             task = asyncio.ensure_future(self._install_backstop(page, self._cdp_guard))
             self._backstops.add(task)
@@ -1014,6 +1022,15 @@ class BrowserSession:
             # download nobody judges stays in the driver's temp dir and is deleted
             # when the window closes — it never reaches ``download_dir``.
             pass
+
+    async def new_tab(self) -> Page:
+        """Open a blank tab, starting the browser first if it is not running (spaces on:
+        a space that owns no tab gets one of its own). The tab is not made active."""
+        if self._context is None:
+            await self.start()
+        assert self._context is not None
+        async with self._page_lock:
+            return await self._context.new_page()
 
     def open_pages(self) -> list[Page]:
         """Every open tab, oldest first — the order ``tabs`` numbers them in."""

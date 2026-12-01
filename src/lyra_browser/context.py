@@ -18,7 +18,7 @@ from .downloads import Downloads
 from .enforcement import NavigationGuard
 from .permission import PermissionStore
 from .session import BrowserClosed, BrowserSession, BrowserUnavailable, GuardLost
-from .spaces import Space, SpaceRegistry
+from .spaces import CALLER, Space, SpaceRegistry
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -75,7 +75,11 @@ class ServerContext:
                 collab=self.collab,
                 # Read when a file arrives, from a Playwright callback that cannot
                 # ask the live request; the tools leave the session key on the guard.
-                session_key=lambda: self.guard.session_key,
+                session_key=lambda: (
+                    (CALLER.get() or "\x00nobody")
+                    if self.spaces is not None and self.spaces.concurrent
+                    else self.guard.session_key
+                ),
             )
         if self.devtools is None:
             self.devtools = DevtoolsRecorder()
@@ -83,9 +87,22 @@ class ServerContext:
             self.snapshots = Snapshots()
         if self.spaces is None:
             self.spaces = SpaceRegistry(
-                Space(perms=self.perms, snapshots=self.snapshots, collab=self.collab)
+                Space(perms=self.perms, snapshots=self.snapshots, collab=self.collab),
+                concurrent=self.config.spaces,
             )
-        self.audit.space_tag = lambda: self.spaces.holder.tag
+        if self.spaces.concurrent:
+            # Every request, and every file, is judged against the space that owns the tab
+            # it came from (see spaces.py); the cdp sidecar names the tab.
+            spaces = self.spaces
+            self.guard.key_of = lambda request: spaces.owner_of_target(
+                getattr(request, "target_id", "") or ""
+            )
+            self.guard.target_attached = spaces.inherit_target
+            self.session.on_new_tab = lambda page: adopt_new_tab(self, page)
+            self.downloads.owner_of = lambda page: (
+                owner.key if (owner := spaces.owner_of_page(page)) is not None else None
+            )
+        self.audit.space_tag = lambda: space.tag if (space := self.space()) else None
         # The session puts this on every tab it adopts.
         self.session.download_handler = self.downloads.on_download
         # Called for every tab the session adopts, like a UAT run's observers. A test
@@ -97,6 +114,13 @@ class ServerContext:
         # route handler (and, for redirect hops, the guard's request listener), or behind the
         # CDP sidecar, whichever config.guard_backend says.
         self.session.guard = self.guard
+
+    def space(self) -> Space | None:
+        """The space of the running call: the holder's with spaces off; with spaces on the
+        caller's, or None outside a claimed call."""
+        if self.spaces.concurrent:
+            return self.spaces.caller()
+        return self.spaces.holder
 
     @property
     def owner_session(self) -> str | None:
@@ -143,9 +167,40 @@ def _conflict(ctx: ServerContext) -> dict:
 
 
 async def release_ownership(ctx: ServerContext, *, close: bool) -> None:
-    """Locked wrapper. See :func:`_release_ownership` for what it does."""
+    """Locked wrapper. See :func:`_release_ownership` for what it does.
+
+    With spaces on it lets go of the *caller's* space only: its grants, captures and tabs
+    (``close``); the others keep theirs, and the browser stays up while anyone needs it.
+    """
     async with ctx.claim_lock:
+        if ctx.spaces.concurrent:
+            space = ctx.spaces.caller()
+            if space is not None:
+                await _release_space(ctx, space, close=close)
+            return
         await _release_ownership(ctx, close=close)
+
+
+async def _release_space(ctx: ServerContext, space: Space, *, close: bool) -> None:
+    """Spaces on: drop one space — its grants, captures and (``close``) its tabs.
+
+    The browser itself closes only when no tab is left that anyone else needs: closing
+    a headful Chrome's last window quits it, which another space or the user would feel.
+    """
+    space.release()
+    ctx.spaces.remove(space)
+    if not close:
+        return
+    mine = space.live_pages()
+    others = [p for p in ctx.session.open_pages() if not any(p is m for m in mine)]
+    if not others:
+        await ctx.session.stop()
+        return
+    for page in mine:
+        try:
+            await page.close()
+        except Exception:  # noqa: BLE001 — a tab that went first is closed all the same
+            pass
 
 
 async def _release_ownership(ctx: ServerContext, *, close: bool) -> None:
@@ -174,19 +229,55 @@ async def claim_session(ctx: ServerContext, *, claim: bool = True) -> dict | Non
     holder can be displaced — close the window of a session that was still
     working, on the strength of a screenshot.
 
-    Storing grants per session is only half a defence. The other half would be
-    the enforcement layer knowing whose request it is judging — and it cannot:
-    every session drives the *same* browser, so their traffic is one stream, and
-    the route handler has no way back to a request context. Whichever session
-    called a tool most recently would decide how the next request is judged, and
-    one client's single-use approval would be spent by another's traffic.
+    Storing grants per session is only half a defence. The other half is the
+    enforcement layer knowing whose request it is judging. The route handler cannot:
+    it has no way back to a request context, and Playwright hands it no frame at all
+    for a popup's first request (measured 2026-12-02). Keyed by "whoever called last",
+    one client's single-use approval would be spent by another's traffic. So by
+    default the server serves one session at a time and says so.
 
-    Keying the guard harder does not fix that; sharing one browser is what makes
-    it unfixable. So the server serves one session at a time and says so, rather
-    than offering an isolation it cannot deliver.
+    With spaces on (``LYRA_BROWSER_SPACES=1``, see spaces.py) every session gets a
+    space instead, and the guard is the cdp sidecar, which does know: it attributes
+    each document request to the tab (CDP target) it came from, records a popup's owner
+    from its ``openerId`` and an out-of-process iframe's from its ``parentId`` the
+    moment the target attaches, and judges the request against that space's grants.
+
+    What is attributed: every document request and redirect hop of a space's tabs,
+    their popups (``noopener`` ones too: Chrome still reports the opener, measured)
+    and their iframes; the files they download. What is not: a tab no space opened
+    (the user's, or one opened from outside the browser), a service or shared worker,
+    anything the sidecar cannot name a target for — judged against nobody's grants,
+    so refused. Shared regardless: the profile's cookies and storage, and the screen.
     """
     async with ctx.claim_lock:
+        if ctx.spaces.concurrent:
+            return await _claim_space(ctx)
         return await _claim_locked(ctx, claim=claim)
+
+
+async def _claim_space(ctx: ServerContext) -> None:
+    """Spaces on: every session gets its own space, made on its first call — reading
+    included, which needs a tab of its own to read. Never a conflict.
+
+    The caller's key is set for the rest of this call (``spaces.CALLER``): the grants it
+    buys, the refusals it reads and the tabs it may act on are its space's. A space idle
+    past ``owner_idle_timeout_s`` is let go here, as a vanished holder is with spaces off.
+    """
+    key = _live_session_id()
+    now = time.monotonic()
+    space = ctx.spaces.get_or_create(key)
+    space.seen_at = now
+    CALLER.set(key)
+    for other in ctx.spaces.all():
+        idle_for = now - other.seen_at
+        if other is not space and idle_for > ctx.config.owner_idle_timeout_s:
+            ctx.audit.record(
+                "session",
+                {"holder": other.tag, "idle_s": round(idle_for)},
+                status="owner_timed_out",
+            )
+            await _release_space(ctx, other, close=True)
+    return None
 
 
 async def _claim_locked(ctx: ServerContext, *, claim: bool) -> dict | None:
@@ -235,7 +326,9 @@ async def _claim_locked(ctx: ServerContext, *, claim: bool) -> dict | None:
 
 
 def current_session_key(ctx: ServerContext) -> str:
-    """The session this server is bound to."""
+    """The session this server is bound to (spaces on: the calling session)."""
+    if ctx.spaces.concurrent:
+        return CALLER.get() or _live_session_id()
     return ctx.owner_session or _live_session_id()
 
 
@@ -259,6 +352,8 @@ async def acquire_page(
         # does not count, so it neither spends the answer nor outlives it.
         ctx.session.dialogs.begin_call()
     try:
+        if ctx.spaces.concurrent:
+            return await _space_page(ctx, ctx.spaces.caller(), revive=claim), None
         if claim:
             return await ctx.session.page(), None
         return await ctx.session.page(revive=False), None
@@ -269,3 +364,133 @@ async def acquire_page(
         return None, exc.envelope()
     except GuardLost as exc:
         return None, exc.envelope()
+
+
+# -- spaces on: tabs ------------------------------------------------------------------
+
+
+async def _space_page(ctx: ServerContext, space: Space, *, revive: bool) -> Page:
+    """The tab ``space`` works in: its active tab, else its newest, else a new one.
+
+    Never another space's tab, and never one no space opened (the user's). The first
+    space to call on a freshly launched browser is given its first tab.
+    """
+    await ctx.spaces.settle()
+    async with ctx.spaces.lock:
+        if space.page is not None and not space.page.is_closed() and space.owns(space.page):
+            return space.page
+        live = space.live_pages()
+        if live:
+            space.page = live[-1]
+            return space.page
+        if not revive and not ctx.session.live and getattr(ctx.session, "_launched_once", False):
+            raise BrowserClosed()
+        page = None
+        if not ctx.session.live:
+            first = await ctx.session.page(revive=revive)
+            if ctx.spaces.owner_of_page(first) is None:
+                page = first
+        if page is None:
+            page = await ctx.session.new_tab()
+        await _give(ctx, space, page)
+        return page
+
+
+async def _give(ctx: ServerContext, space: Space, page: Page) -> None:
+    """Make ``page`` one of ``space``'s tabs (and its active one), with its CDP target."""
+    space.pages.append(page)
+    space.page = page
+    target = await target_id_of(page)
+    if target:
+        ctx.spaces.assign_target(target, space)
+
+
+async def target_id_of(page: Any) -> str:
+    """The CDP target id of a tab: the native driver knows it; Playwright is asked."""
+    known = getattr(page, "target_id", None)
+    if isinstance(known, str) and known:
+        return known
+    try:
+        session = await page.context.new_cdp_session(page)
+        try:
+            info = await session.send("Target.getTargetInfo")
+        finally:
+            await session.detach()
+        return str(info.get("targetInfo", {}).get("targetId", ""))
+    except Exception:  # noqa: BLE001 — no id: the tab's requests are judged as nobody's
+        return ""
+
+
+def adopt_new_tab(ctx: ServerContext, page: Page) -> None:
+    """Spaces on: a tab the browser opened. A popup is its opener's space's, which then
+    works in it (as a single holder follows onto a popup); a tab with no opener in any
+    space is the user's. Settled before the next call picks a tab (``spaces.settle``)."""
+
+    async def adopt() -> None:
+        try:
+            opener = await page.opener()
+        except Exception:  # noqa: BLE001 — no opener we can name: the user's
+            opener = None
+        owner = ctx.spaces.owner_of_page(opener) if opener is not None else None
+        if owner is None or ctx.spaces.owner_of_page(page) is not None:
+            return
+        async with ctx.spaces.lock:
+            await _give(ctx, owner, page)
+
+    ctx.spaces.track(asyncio.ensure_future(adopt()))
+
+
+def visible_pages(ctx: ServerContext) -> list[Page]:
+    """The tabs the caller may see and act on: all of them with spaces off, its own with
+    spaces on."""
+    if ctx.spaces.concurrent:
+        space = ctx.spaces.caller()
+        return space.live_pages() if space is not None else []
+    return ctx.session.open_pages()
+
+
+def tab_info_of(ctx: ServerContext) -> dict[str, int | None]:
+    """``tab_count`` and ``active_index`` as the caller sees them (spaces on: its own tabs,
+    indexed as in the whole browser, which is how ``tabs`` names them)."""
+    if not ctx.spaces.concurrent:
+        return ctx.session.tab_info()
+    space = ctx.spaces.caller()
+    mine = visible_pages(ctx)
+    every = ctx.session.open_pages()
+    active = next((i for i, p in enumerate(every) if space is not None and p is space.page), None)
+    return {"tab_count": len(mine), "active_index": active}
+
+
+async def activate_tab(ctx: ServerContext, page: Page) -> bool:
+    """Make ``page`` the tab the caller works in; False when it closed first."""
+    if not ctx.spaces.concurrent:
+        return await ctx.session.activate(page)
+    space = ctx.spaces.caller()
+    if space is None or page.is_closed() or not space.owns(page):
+        return False
+    space.page = page
+    return await ctx.session._to_front(page)
+
+
+async def close_tab(ctx: ServerContext, page: Page) -> Page:
+    """Close one of the caller's tabs; return the tab it works in afterwards.
+
+    Spaces on: the browser is never left without a window (closing headful Chrome's last
+    one quits it), so the caller is given a new tab first when this is the last of all.
+    """
+    if not ctx.spaces.concurrent:
+        return await ctx.session.close_page(page)
+    space = ctx.spaces.caller()
+    assert space is not None and space.owns(page)
+    if not [p for p in ctx.session.open_pages() if p is not page]:
+        async with ctx.spaces.lock:
+            await _give(ctx, space, await ctx.session.new_tab())
+    try:
+        opener = await page.opener()
+    except Exception:  # noqa: BLE001 — no opener to go back to
+        opener = None
+    await page.close()
+    space.live_pages()
+    if space.page is page:
+        space.page = opener if opener is not None and space.owns(opener) else None
+    return await _space_page(ctx, space, revive=True)

@@ -32,7 +32,7 @@ from fastmcp import FastMCP
 from .. import compare, cursor, evidence, marks
 from ..capture import envelope, save_capture, take
 from ..challenge import hint_for, observe
-from ..context import ServerContext, acquire_page
+from ..context import ServerContext, acquire_page, tab_info_of
 
 _MODES = frozenset({"text", "tree"})
 _SCOPES = frozenset({"page", "viewport"})
@@ -493,7 +493,7 @@ async def _snapshot_and_compare(ctx, page, result: dict, name: str, against: str
     viewport = tuple(geo.viewport) if geo else (0.0, 0.0)
     scroll = tuple(geo.scroll) if geo else (0.0, 0.0)
     if against:
-        before = ctx.snapshots.get(against)
+        before = ctx.space().snapshots.get(against)
         why = compare.mismatch(before, scale, viewport, scroll)
         if why:
             result["diff"] = {
@@ -525,7 +525,7 @@ async def _snapshot_and_compare(ctx, page, result: dict, name: str, against: str
             }
         ctx.audit.record("screenshot", {"compare_to": against, "diff": result["diff"]})
     if name:
-        dropped = ctx.snapshots.put(
+        dropped = ctx.space().snapshots.put(
             compare.Snapshot(
                 name=name,
                 png=png,
@@ -720,7 +720,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         return {
             "url": page.url,
             "title": await page.title(),
-            "tab_count": ctx.session.tab_info()["tab_count"],
+            "tab_count": tab_info_of(ctx)["tab_count"],
         }
 
     @mcp.tool
@@ -911,11 +911,11 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 "reason": "name and compare_to take the viewport as it is: no full_page or "
                 "annotate with them.",
             }
-        if compare_to and ctx.snapshots.get(compare_to) is None:
+        if compare_to and ctx.space().snapshots.get(compare_to) is None:
             return {
                 "status": "not_found",
                 "compare_to": compare_to,
-                "snapshots": ctx.snapshots.names(),
+                "snapshots": ctx.space().snapshots.names(),
                 "hint": "Take screenshot(name=...) first; snapshots are dropped when the "
                 "browser closes.",
             }

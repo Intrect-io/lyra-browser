@@ -565,6 +565,10 @@ class Config:
     # handoff closes the window, so this is long enough that a person watching
     # one the agent is not currently driving does not lose it.
     owner_idle_timeout_s: float = 900.0
+    spaces: bool = False
+    """Serve several MCP sessions at once, each in its own space (its tabs, grants and
+    captures) of the one browser. Opt-in: ``LYRA_BROWSER_SPACES=1``. Off, the browser
+    serves one session at a time (``session_conflict``). See spaces.py."""
     # "enforce" blocks navigations that no grant covers; "observe" only records
     # what it would have blocked, which is how a change to this layer gets
     # measured for false positives before it is switched on.
@@ -619,6 +623,11 @@ class Config:
         # The native driver has no context.route: its guard is the cdp sidecar, the
         # stricter of the two (every redirect hop), so asking for native asks for that.
         if self.driver == "native":
+            self.guard_backend = "cdp"
+        # Spaces judge a request by the target it came from; only the cdp sidecar knows
+        # that for a popup's first request (Playwright hands the route no frame for it,
+        # measured 2026-12-02), so spaces take the cdp guard on every driver.
+        if self.spaces:
             self.guard_backend = "cdp"
         # Turning approval off is an explicit instruction not to ask anyone.
         if not self.require_approval:
@@ -721,6 +730,7 @@ class Config:
                 _env("LYRA_BROWSER_GUARD") or cls.__dataclass_fields__["guard_backend"].default
             ),
             sandbox=_as_bool(_env("LYRA_BROWSER_SANDBOX"), default=True),
+            spaces=_as_bool(_env("LYRA_BROWSER_SPACES"), default=False),
             cursor=_as_optional_bool(_env("LYRA_BROWSER_CURSOR")) is not False,
             first_run_import=_as_optional_bool(_env("LYRA_BROWSER_FIRST_RUN_IMPORT")) is not False,
             profile_sync=_as_optional_bool(_env("LYRA_BROWSER_PROFILE_SYNC")) is True,

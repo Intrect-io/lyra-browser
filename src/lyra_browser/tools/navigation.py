@@ -12,6 +12,7 @@ from ..context import (
     claim_session,
     current_session_key,
     release_ownership,
+    tab_info_of,
 )
 from ..downloads import EVENT_WAIT_S
 from ..enforcement import refused_by_guard, refused_envelope, wait_unless_refused
@@ -168,7 +169,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         result = {
             "status": "ok",
             "url": page.url,
-            "tab_count": ctx.session.tab_info()["tab_count"],
+            "tab_count": tab_info_of(ctx)["tab_count"],
             "browser": browser,
             "driver": getattr(ctx.session, "active_driver", None),
             "attended": ctx.config.attended,

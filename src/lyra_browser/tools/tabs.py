@@ -23,7 +23,14 @@ import asyncio
 from fastmcp import FastMCP
 
 from ..approval import TakeoverActive
-from ..context import ServerContext, acquire_page
+from ..context import (
+    ServerContext,
+    acquire_page,
+    activate_tab,
+    close_tab,
+    tab_info_of,
+    visible_pages,
+)
 from ..permission import Capability
 from .scope import page_origin, released, require
 
@@ -48,15 +55,18 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         page, err = await acquire_page(ctx, claim=False)
         if err:
             return err
-        pages = ctx.session.open_pages()
-        titles = await asyncio.gather(*(_title_of(tab) for tab in pages))
+        every = ctx.session.open_pages()
+        # Spaces on: only the caller's tabs, numbered as in the whole browser.
+        mine = visible_pages(ctx)
+        shown = [(i, tab) for i, tab in enumerate(every) if any(tab is m for m in mine)]
+        titles = await asyncio.gather(*(_title_of(tab) for _, tab in shown))
         return {
             "status": "ok",
             "tabs": [
                 {"index": i, "url": tab.url, "title": title, "active": tab is page}
-                for i, (tab, title) in enumerate(zip(pages, titles, strict=True))
+                for (i, tab), title in zip(shown, titles, strict=True)
             ],
-            **ctx.session.tab_info(),
+            **tab_info_of(ctx),
         }
 
     async def _change(action: str, index: int | None, reason: str, confirm: bool) -> dict:
@@ -85,6 +95,14 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         # Resolved once, before the wait for permission: that wait can be as long
         # as a person takes, and by then an index may mean a different tab.
         target = pages[index]
+        if not any(target is mine for mine in visible_pages(ctx)):
+            # Spaces on: another session's tab, or one the user opened.
+            ctx.audit.record("tabs", {"action": action, "index": index}, status="not_your_tab")
+            return {
+                "status": "not_your_tab",
+                "reason": "That tab is not this session's: another session's or the user's.",
+                **tab_info_of(ctx),
+            }
         origin = page_origin(target)
         args = {"action": action, "index": index}
         denied, bought = await require(
@@ -102,12 +120,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return denied
         async with released(ctx, bought):
             if action == "switch":
-                if not await ctx.session.activate(target):
+                if not await activate_tab(ctx, target):
                     ctx.audit.record("tabs", args, status="not_found", origin=origin.describe())
                     return {
                         "status": "not_found",
                         "reason": "That tab closed before it could be used.",
-                        **ctx.session.tab_info(),
+                        **tab_info_of(ctx),
                     }
                 ctx.audit.record("tabs", args, origin=origin.describe())
                 return {
@@ -116,10 +134,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                     "index": index,
                     "url": target.url,
                     "title": await _title_of(target),
-                    **ctx.session.tab_info(),
+                    **tab_info_of(ctx),
                 }
             closed_url = target.url
-            now = await ctx.session.close_page(target)
+            now = await close_tab(ctx, target)
             ctx.audit.record("tabs", args, origin=origin.describe())
             return {
                 "status": "ok",
@@ -127,7 +145,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 "closed": {"index": index, "url": closed_url},
                 "url": now.url,
                 "title": await _title_of(now),
-                **ctx.session.tab_info(),
+                **tab_info_of(ctx),
             }
 
     @mcp.tool
