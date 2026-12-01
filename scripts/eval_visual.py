@@ -467,6 +467,7 @@ async def measure(args: argparse.Namespace) -> int:
                     limits=Limits(wall_s=args.wall_s),
                     out_dir=out_root,
                     headless=True,
+                    steps_reply=args.steps_reply,
                 )
                 started = time.monotonic()
                 report = await run_spec(spec)
@@ -510,6 +511,7 @@ async def measure(args: argparse.Namespace) -> int:
         "tasks": tasks,
         "suite": args.suite,
         "policy": _policy(args.suite),
+        "steps_reply": args.steps_reply,
         "goals": {t: ALL_GOALS[t] for t in tasks},
         "episodes": episodes,
         "tool_use": tool_use_summary(episodes),
@@ -547,6 +549,12 @@ def main() -> int:
     parser.add_argument("--suite", choices=sorted(SUITES), default="v1")
     parser.add_argument("--tasks", default="", help="comma-separated subset")
     parser.add_argument("--out", default="")
+    parser.add_argument(
+        "--steps-reply",
+        choices=("compact", "full"),
+        default="compact",
+        help="how run_steps lists its steps (LYRA_BROWSER_STEPS_REPLY), for an A/B",
+    )
     parser.add_argument("--keep-runs", action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--headless-only", action="store_true")

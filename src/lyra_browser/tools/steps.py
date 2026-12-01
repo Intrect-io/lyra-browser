@@ -14,6 +14,15 @@ own arguments, never code. ``evaluate`` stays its own gated tool, ``publish`` it
 
 The list is checked whole before anything runs. The batch stops at the first step whose
 reply is not ``ok`` and says which; the steps after it never run.
+
+The reply is short where it can be (``compact``, the default). A step that went well and
+was not the last is reported by what a model needs to go on: its status, the url when it
+changed, whether the screen changed, and anything unusual the tool said (a hint, a new
+tab, a dialog, a download). The stopping step's reply and the final observation stay
+whole, and so does a read step's (``read_page``, ``get_url``, ``tabs``), which is why it
+was in the batch. Measured on the flow suite's batches (2026-12-02): the steps' replies
+were 70% of a batch's reply, each repeating the url and a ``visual_change`` box.
+``LYRA_BROWSER_STEPS_REPLY=full`` gives each step's whole reply instead.
 """
 
 from __future__ import annotations
@@ -108,6 +117,36 @@ def _problem(step: Any, tools: dict[str, Any]) -> str:
     return ""
 
 
+# Steps whose reply is the point of running them: kept whole.
+_READS = frozenset({"read_page", "get_url", "tabs"})
+
+
+def compact(tool: str, reply: Any, last_url: str | None) -> dict:
+    """An ``ok`` step as a model needs it to go on (module docstring).
+
+    Drops only what repeats or measures: the url when it did not change, the
+    ``visual_change`` box (kept as ``changed``), what a click hit and a match count of
+    one. Everything else the tool said stays, so nothing unusual is hidden.
+    """
+    if not isinstance(reply, dict):
+        return {"status": "ok", "reply": reply}
+    if tool in _READS:
+        return {"status": _status(reply), "reply": reply}
+    out: dict[str, Any] = {}
+    for key, value in reply.items():
+        if key == "url" and value == last_url:
+            continue
+        if key == "visual_change":
+            if isinstance(value, dict) and "changed" in value:
+                out["changed"] = value["changed"]
+            continue
+        if key == "clicked" or (key == "matches" and value == 1):
+            continue
+        out[key] = value
+    out.setdefault("status", "ok")
+    return out
+
+
 def _status(reply: Any) -> str:
     if isinstance(reply, dict):
         return str(reply.get("status") or "ok")
@@ -176,9 +215,11 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         an unknown tool or argument refuses it and nothing runs.
 
         The batch stops at the first step whose reply is not ``ok``; ``stopped`` names it
-        (``index``, ``tool``, its reply) and the top-level ``status`` is its status — a
-        ``needs_approval`` or ``blocked_by_policy`` means exactly what it means from that
-        tool. Steps after it did not run; ``completed`` is how many did. When all ran,
+        (``index``, ``tool``, its whole reply) and the top-level ``status`` is its status —
+        a ``needs_approval`` or ``blocked_by_policy`` means exactly what it means from that
+        tool. Steps after it did not run; ``completed`` is how many did. Steps that went
+        well are listed briefly: status, url when it changed, ``changed`` (the screen
+        did), and any hint or event; a read step keeps its whole reply. When all ran,
         ``observe`` ("tree" default, "text", "none") reads the page once at the end.
         """
         tools = {tool.name: tool.fn for tool in await mcp.list_tools()}
@@ -196,11 +237,18 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             detail=reason or None,
         )
         done: list[dict] = []
+        full = ctx.config.steps_reply == "full"
+        last_url: str | None = None
         for index, (tool, args) in enumerate(checked):
             reply = await batch.step(index, tool, args)
             if _status(reply) not in _OK:
                 return batch.stopped(done, index, tool, reply)
-            done.append({"index": index, "tool": tool, "reply": reply})
+            if full:
+                done.append({"index": index, "tool": tool, "reply": reply})
+            else:
+                done.append({"index": index, "tool": tool, **compact(tool, reply, last_url)})
+            if isinstance(reply, dict) and isinstance(reply.get("url"), str):
+                last_url = reply["url"]
         result: dict[str, Any] = {
             "status": "ok",
             "batch": batch.id,

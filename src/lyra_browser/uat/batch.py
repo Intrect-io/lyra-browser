@@ -123,6 +123,7 @@ def build_run_spec(batch: BatchSpec, persona_id: str, runs_dir: Path) -> RunSpec
         data_dir=batch.data_dirs.get(persona_id),
         headless=batch.headless,
         guard_backend=batch.guard_backend,
+        steps_reply=batch.steps_reply,
         driver=batch.driver,
         report_language=batch.report_language,
     )

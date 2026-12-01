@@ -264,7 +264,13 @@ tools cannot be steps, and neither can `capture=true`.
   they mean from that tool), `stopped` names it (`index`, `tool`, its `reply`) and
   `completed` says how many ran; the steps after it did not.
 - When every step ran, `observe` (`tree` default, `text`, `none`) reads the page once.
-  `steps` carries each step's own reply.
+- `steps` lists the steps that went well briefly: `index`, `tool`, `status`, the `url`
+  only when it changed, `changed` (whether the screen did) and anything unusual the tool
+  said (a `hint`, `new_tab`, a dialog, a download, a bot check). A read step
+  (`read_page`, `get_url`, `tabs`) keeps its whole `reply`, and so does the stopping
+  step in `stopped`. `LYRA_BROWSER_STEPS_REPLY=full` gives every step's whole `reply`
+  instead, as before 2026-12-02. On the flow suite's batches the steps' replies were 70%
+  of a batch's reply, each repeating the url and a `visual_change` box.
 - The audit trail has one `run_steps` row when the batch starts and one when it ends,
   and every row a step writes carries `batch: {id, index}`. Under `lyra-uat`, each step
   is budgeted, guarded (a card number typed in a step is refused) and traced as a call
@@ -276,6 +282,9 @@ a declared, approved submission sends exactly that form; an undeclared submissio
 step 3 is answered `blocked_by_policy` with `stopped.index` 2 and the site never hears
 from steps 4 and 5 (route and cdp guards); a step needing an approval nobody gave stops
 the batch with its index; a disallowed tool refuses the batch before step 1 runs.
+On 2026-12-02 the same gate ran one five-step batch both ways on `native`. The compact
+reply was 459 characters against 1,124 for the full one. The final observation and the
+stopping step's reply were identical in both.
 
 ### Waiting: `wait_for`
 
@@ -1523,6 +1532,7 @@ throwaway keyring.
 | `LYRA_BROWSER_DENIED_ORIGINS` | — | Sites refused whatever else says yes: the trusted lists, a live grant and the `autonomous` channel all step aside. Same entry forms. |
 | `LYRA_BROWSER_CONSENT_TIMEOUT` | `300` | Seconds a prompt waits for an answer before it counts as a denial (`timed out waiting for the user`). The tool call is held that long, so for an unattended Hermes gateway set it lower — e.g. `60`. |
 | `LYRA_BROWSER_RELEASE_GRACE` | `2` | Seconds before a finished action's unused single-use scope is reclaimed. |
+| `LYRA_BROWSER_STEPS_REPLY` | `compact` | `full`: `run_steps` lists every step's whole reply instead of the brief form. See `run_steps`. |
 | `LYRA_BROWSER_SPACES` | off | On: serve several MCP sessions at once, each in its own space (tabs, grants, hand-off, window) of the one browser; takes the `cdp` guard. See Spaces. |
 | `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` | `900` | Seconds a session may hold the browser without using it. Handing it on closes the window. |
 | `LYRA_BROWSER_CAPTURE_DIR` | — | Where `screenshot`/`read_image` write PNGs. Default: hermes `$HERMES_HOME/cache/browser` (where Hermes' vision may read), else `<data_dir>/captures`. |

@@ -569,6 +569,11 @@ class Config:
     """Serve several MCP sessions at once, each in its own space (its tabs, grants and
     captures) of the one browser. Opt-in: ``LYRA_BROWSER_SPACES=1``. Off, the browser
     serves one session at a time (``session_conflict``). See spaces.py."""
+    steps_reply: str = "compact"
+    """How ``run_steps`` reports the steps that ran before the last: ``compact`` (status
+    and the few fields needed to go on) or ``full`` (each tool's whole reply, as before
+    2026-12). ``LYRA_BROWSER_STEPS_REPLY``; anything but ``full`` is compact. See
+    tools/steps.py."""
     # "enforce" blocks navigations that no grant covers; "observe" only records
     # what it would have blocked, which is how a change to this layer gets
     # measured for false positives before it is switched on.
@@ -731,6 +736,11 @@ class Config:
             ),
             sandbox=_as_bool(_env("LYRA_BROWSER_SANDBOX"), default=True),
             spaces=_as_bool(_env("LYRA_BROWSER_SPACES"), default=False),
+            steps_reply=(
+                "full"
+                if (_env("LYRA_BROWSER_STEPS_REPLY") or "").strip().lower() == "full"
+                else "compact"
+            ),
             cursor=_as_optional_bool(_env("LYRA_BROWSER_CURSOR")) is not False,
             first_run_import=_as_optional_bool(_env("LYRA_BROWSER_FIRST_RUN_IMPORT")) is not False,
             profile_sync=_as_optional_bool(_env("LYRA_BROWSER_PROFILE_SYNC")) is True,

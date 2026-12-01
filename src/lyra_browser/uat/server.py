@@ -81,6 +81,7 @@ def build_config(spec: RunSpec, run_dir: Path) -> Config:
         trusted_send_origins=tuple(spec.target.trusted_send_origins),
         guard_backend=spec.guard_backend,
         driver=spec.driver,
+        steps_reply=spec.steps_reply,
         # Every capture is evidence; nothing is pruned during a run.
         capture_keep=0,
     )
