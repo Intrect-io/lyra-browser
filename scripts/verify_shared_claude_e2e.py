@@ -6,18 +6,19 @@ This runs the client it is for. Two concurrent `claude -p` sessions load the plu
 its "Share one browser between sessions" option on, and each is asked to read the word
 on its own loopback page.
 
-The option is set the way Claude Code applies a person's plugin option, inside a
-private `CLAUDE_CONFIG_DIR`, so the person's own Claude Code settings are never touched:
+The plugin is loaded from this checkout with `--plugin-dir`, which Claude Code names
+`lyra-browser@inline`. Its option is set the way Claude Code applies a person's plugin
+option, inside a private `CLAUDE_CONFIG_DIR`, so the person's own Claude Code settings
+are never touched:
 
-    claude plugin marketplace add <this checkout>   # the repo root is its own marketplace
-    claude plugin install lyra-browser@lyra-browser
     echo '{"shared": "true", ...}' \
-        | claude plugin configure lyra-browser@lyra-browser --values-stdin
+        | claude --plugin-dir <checkout> plugin configure lyra-browser@inline --values-stdin
 
 That stores `pluginConfigs` in the private dir's `settings.json`. The sessions run with
-`--setting-sources user`, which is that private dir, plus one `--settings` file each,
-holding an Elicitation hook that approves and logs. Both sessions share one run-private
-`XDG_RUNTIME_DIR` (the socket dir) and one data dir; neither is the person's. Servers
+`--plugin-dir <checkout>` and `--setting-sources user`, which is that private dir, plus
+one `--settings` file each, holding an Elicitation hook that approves and logs. Both
+sessions share one run-private `XDG_RUNTIME_DIR` (the socket dir) and one data dir;
+neither is the person's. Servers
 and Chrome processes are counted by this run's data dir only, never host-wide.
 
 The record (`--out`, default `docs/measurements/plugin/shared-claude.json`) has, per
@@ -57,7 +58,7 @@ from verify_browser_e2e import free_port  # noqa: E402
 from verify_claude_plugin_e2e import HOOK, SCRUB, TOOL_PREFIX, final_result  # noqa: E402
 from verify_shared_e2e import browsers_on, servers_of  # noqa: E402
 
-PLUGIN = "lyra-browser@lyra-browser"
+PLUGIN = "lyra-browser@inline"  # what Claude Code calls a --plugin-dir plugin
 OPTIONS = {"shared": "true", "approval": "elicit", "headless": "true"}
 SESSIONS = ("A", "B")
 
@@ -118,12 +119,11 @@ def _claude(binary: str, args: list[str], env: dict[str, str], stdin: str = "") 
     return done.stdout
 
 
-def install_plugin(binary: str, env: dict[str, str]) -> None:
-    """Install this checkout as the plugin and set its options, in the private config dir."""
-    _claude(binary, ["plugin", "marketplace", "add", str(REPO)], env)
-    _claude(binary, ["plugin", "install", PLUGIN], env)
-    _claude(binary, ["plugin", "configure", PLUGIN, "--values-stdin"], env, json.dumps(OPTIONS))
-    shown = json.loads(_claude(binary, ["plugin", "configure", PLUGIN, "--json"], env))
+def configure_plugin(binary: str, env: dict[str, str]) -> None:
+    """Set the --plugin-dir plugin's options, in the private config dir."""
+    here = ["--plugin-dir", str(REPO), "plugin", "configure", PLUGIN]
+    _claude(binary, [*here, "--values-stdin"], env, json.dumps(OPTIONS))
+    shown = json.loads(_claude(binary, [*here, "--json"], env))
     inputs = shown.get("inputs", {})
     if any(inputs.get(k) != v for k, v in OPTIONS.items()):
         raise SystemExit(f"plugin options did not take: {inputs}")
@@ -151,6 +151,8 @@ def _start(binary: str, env: dict[str, str], prompt: str, settings: Path, model:
         "--output-format",
         "stream-json",
         "--verbose",
+        "--plugin-dir",
+        str(REPO),
         "--setting-sources",
         "user",
         "--settings",
@@ -254,7 +256,7 @@ def run(binary: str, model: str, out: Path, keep: bool) -> dict:
     data_dir = work / "data"
     print(f"work dir {work}")
     try:
-        install_plugin(binary, env)
+        configure_plugin(binary, env)
         procs = {}
         for name in SESSIONS:
             settings, log = _settings(work, name)
