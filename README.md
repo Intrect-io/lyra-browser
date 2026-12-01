@@ -1828,6 +1828,24 @@ x11vnc on a free display and loopback port, never the host's install.
   fail-closed, a sidecar that cannot start, and what another local process can do with the
   debugging port. `scripts/measure_compat.py` is the etsy/hyatt measurement above.
 
+- **What a turn carries** — `python scripts/measure_context.py [--json PATH]` measures
+  lyra's tool list as each client receives it. It connects an in-memory MCP client, so
+  middleware such as claude-code's `consent_override` is counted. It also measures the
+  server instructions, and the same for lyra-uat's default tool set and its persona
+  system prompt. It uses a temporary data dir and starts no browser.
+  `docs/measurements/context/before.json` was taken on 2026-12-01 (UTC) at lyra
+  3f88ec6497fb:
+
+  | client | tool list (chars) | of which description text |
+  |---|---|---|
+  | generic, hermes, remote | 48,675 | 32,858 (68%) |
+  | claude-code | 59,041 | 41,066 (70%) |
+  | lyra-uat default set | 34,392 | 23,784 (69%) |
+
+  The lyra-uat persona system prompt is another 5,298 characters. A client that sends
+  every schema with every request pays for the whole list on every turn: Hermes, a
+  generic MCP client, and Claude Code with tool search off.
+
 - **Real-sites gate** — `python scripts/verify_realsites.py` (needs the internet) visits ten
   live sites and a loopback control, reads each as a tree and as text, clicks its first
   internal link through the `aria-ref=` the tree printed, and compares judged and blocked
