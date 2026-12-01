@@ -836,6 +836,47 @@ screenshot and a click on the wrong card, as in the baseline's miss; N=5 per tas
 room for that much swing. `overlap` (text cut off by a box of the card's colour) stays the
 hardest task for Haiku either way.
 
+### Measured: multi-step work, before and after `run_steps` (`docs/measurements/flow-eval`)
+
+Suite `flow` of `scripts/eval_visual.py` is ordinary work that takes several actions over
+more than one state of a page: a three-step wizard, a search with a category filter and
+same-named decoys, three table rows edited one by one, settings over tabs, a form in an
+iframe, a cookie banner in front of a form, a cart quantity, a form that rejects a phone
+with spaces. The page reports what was done and the server judges; nothing needs sight.
+What it measures is success and the number of calls the model made (`tool_calls`: its own
+calls; a `run_steps` call is one, however many steps it ran).
+
+Haiku r3 (`haiku-r3-baseline.json`, `haiku-r3-after.json`): claude-code brain, model
+`haiku`, 8 tasks x 3 repeats = 24 episodes each, step budget 40, UAT policy `autonomous`
+(nobody is there to approve the Add/Finish/Checkout a model declares as a send),
+Chrome 157.0.8103.38, 2026-12-01/02. Baseline on lyra b577ce2 (no `run_steps`); after on
+6026915. Medians per task, baseline -> after:
+
+| task | success | tool calls | episodes using `run_steps` | seconds | tokens (in + cache + out) |
+|---|---|---|---|---|---|
+| `flow_wizard` | 3/3 -> 3/3 | 16 -> 13 | 3/3 | 21 -> 23 | 165k -> 182k |
+| `flow_search` | 3/3 -> 3/3 | 10 -> 9 | 3/3 | 17 -> 20 | 144k -> 179k |
+| `flow_table` | 3/3 -> 3/3 | 23 -> 22 | 0/3 | 33 -> 28 | 385k -> 298k |
+| `flow_settings` | 3/3 -> 3/3 | 19 -> 21 | 1/3 | 28 -> 34 | 229k -> 304k |
+| `flow_iframe` | 3/3 -> 3/3 | 13 -> 7 | 3/3 | 18 -> 20 | 191k -> 152k |
+| `flow_cookie` | 3/3 -> 3/3 | 19 -> 17 | 1/3 | 27 -> 30 | 223k -> 233k |
+| `flow_cart` | 3/3 -> 3/3 | 9 -> 10 | 0/3 | 16 -> 21 | 132k -> 157k |
+| `flow_validation` | 3/3 -> 3/3 | 19 -> 14 | 2/3 | 31 -> 29 | 266k -> 259k |
+| **all 24** | **24/24 -> 24/24** | **16 -> 13.5** | **13/24** | **24.4 -> 28.1** | **193k -> 210k** |
+
+- Fewer calls, not less work: the median episode made 16% fewer calls, but took about 4 s
+  longer and used about 9% more tokens (a batch's reply carries every step's own reply),
+  and ran more actions in all (median `steps`, which the UAT budget charges per step: 17 ->
+  21.5). Cost was the same ($0.11 for 24 episodes either way).
+- Where a page's next actions are known up front (a wizard, a form in an iframe, a form to
+  fix) the model batched them; where each action changes what comes next (rows that turn
+  into editors, a cart that opens) it mostly did not.
+- Two attempts. The first after (`haiku-r3-after.attempt1.json`, lyra 29c1187) had
+  `run_steps` but Haiku never called it (0/24; median 17 calls): lyra-uat gives the brain
+  its own system prompt, so the one line in the server instructions never reached it.
+  The second added a line to lyra-uat's persona prompt and opened `run_steps`'s
+  description with what it is for; the tasks did not change.
+
 ## Permissions
 
 The agent declares what it intends; the browser is judged on what it actually
