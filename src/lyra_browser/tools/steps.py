@@ -157,10 +157,9 @@ class _Batch:
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.tool
     async def run_steps(steps: list[dict], observe: str = "tree", reason: str = "") -> dict:
-        """Run several steps on the page in one call, then read the result once.
-
-        Use it when you already know the next few actions — fill these fields, pick
-        that option, press Next — instead of one call per action. Each step is
+        """Do several actions in one call — fill a form, pick options, press Next — then
+        read the page once. Prefer it to one call per action whenever you already know
+        the next few actions. Each step is
         ``{"tool": name, "args": {...}}`` with the arguments that tool takes, e.g.::
 
             [{"tool": "type_text", "args": {"selector": "#email", "value": "a@b.c"}},
