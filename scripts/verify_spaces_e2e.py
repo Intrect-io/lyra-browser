@@ -88,6 +88,13 @@ class Handler(BaseHTTPRequestHandler):
                 f"<title>log {who}</title><script>console.log('line-{who}');"
                 f"fetch('/beacon-{who}')</script>"
             )
+        elif self.path == "/confirm":
+            self._send(
+                "<title>confirm</title>"
+                "<button id='ask' onclick=\"document.title = confirm('Delete?') ? 'yes' : 'no'\">"
+                "ask</button>"
+                "<button id='plain' onclick=\"document.title = 'plain'\">plain</button>"
+            )
         elif self.path.startswith("/beacon-"):
             self._send("ok")
         elif self.path == "/slow":
@@ -178,6 +185,7 @@ async def _spaces_on(home: str, x: str, *, headless: bool = True) -> None:
         async with a, b:
             await _both_open(a, b, home)
             await _devtools_per_space(a, b, home)
+            await _dialogs_per_space(a, b, home)
             if not headless:
                 await _windows_apart(ctx)
                 await _handoff_per_space(ctx, a, b, home, x)
@@ -258,6 +266,42 @@ async def _devtools_per_space(a, b, home: str) -> None:
         har.get("status") == "ok" and "beacon-B" in text and "beacon-A" not in text,
         "B's HAR holds B's traffic and none of A's",
         {k: v for k, v in har.items() if k != "har_path"},
+    )
+    for name, client in (("A", a), ("B", b)):
+        back = await _call(client, "navigate", url=home)
+        expect(back.get("status") == "ok", f"{name} goes home again", back)
+
+
+async def _dialogs_per_space(a, b, home: str) -> None:
+    """A's armed answer is A's: B's call in between neither spends nor expires it."""
+    for name, client in (("A", a), ("B", b)):
+        went = await _call(client, "navigate", url=f"{home}confirm")
+        expect(went.get("status") == "ok", f"{name} opens a page that asks to confirm", went)
+    armed = await _call(a, "handle_dialog", accept=True)
+    expect(armed.get("status") == "ok", "A arms a yes for its next call", armed)
+
+    b_click = await _call(b, "click", selector="#ask")
+    b_dialogs = b_click.get("dialogs") or []
+    expect(
+        [(d.get("handled"), d.get("armed")) for d in b_dialogs] == [("dismissed", False)],
+        "B's confirm, raised in B's call meanwhile, gets the default, not A's yes",
+        b_click,
+    )
+    expect((await _call(b, "get_url")).get("title") == "no", "B's page heard no")
+
+    a_click = await _call(a, "click", selector="#ask")
+    a_dialogs = a_click.get("dialogs") or []
+    expect(
+        [(d.get("handled"), d.get("armed")) for d in a_dialogs] == [("accepted", True)],
+        "A's next call: its confirm gets A's armed yes, which B's call left alone",
+        a_click,
+    )
+    expect((await _call(a, "get_url")).get("title") == "yes", "A's page heard yes")
+    b_again = await _call(b, "click", selector="#plain")
+    expect(
+        b_again.get("status") == "ok" and not b_again.get("dialogs"),
+        "and B is never told of A's dialog",
+        b_again,
     )
     for name, client in (("A", a), ("B", b)):
         back = await _call(client, "navigate", url=home)
