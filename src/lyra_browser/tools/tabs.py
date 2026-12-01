@@ -155,22 +155,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         reason: str = "",
         confirm: bool = False,
     ) -> dict:
-        """List the browser's tabs, switch to one, or close one.
-
-        * ``action="list"`` — every open tab with its ``index``, URL, title and
-          whether it is the ``active`` one (the one you read and act on).
-        * ``action="switch"`` — make tab ``index`` the active one, and bring it to
-          the front so the user sees what you see.
-        * ``action="close"`` — close tab ``index``. Closing the active tab returns
-          you to the tab that opened it, else the newest one; closing the last
-          tab leaves a blank one.
-
-        Indexes shift whenever a tab opens or closes, so list again before using
-        one. Tabs a page opens are followed automatically, and a popup that
-        closes itself (a sign-in window) returns you to where you were — this is
-        for when you have to choose. Switching to or closing a tab asks for
-        permission to use that tab's site, like any other action there;
-        ``reason`` is shown to the user when they are asked.
+        """`action="list"` (default): the open tabs with `index`, URL, title and which is `active`
+        (the one you read and act on). `"switch"`: make tab `index` active and bring it to the
+        front. `"close"`: close tab `index`. Indexes shift as tabs open and close: list again
+        before using one. Tabs a page opens are followed automatically. Switching to or closing a
+        tab asks for that tab's site like any action there. With several sessions you see your
+        own tabs only.
         """
         if action not in _ACTIONS:
             return {

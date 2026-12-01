@@ -87,6 +87,31 @@ false, use `role=link[name="..."]` or `text=...` selectors. For a long page,
 `read_page(selector=...)` reads one region, and `total_chars`, `truncated` and
 `next_offset` page through the rest with `offset`.
 
+## What the tool descriptions leave short
+
+The tool descriptions state each tool's contract. The rest is in the README; these are
+the points that most often matter:
+
+- **Fail fast, then look.** `click`, `type_text` and `hover` answer `not_found`, `hidden`
+  or `disabled` within a few seconds, before anyone is asked. A `timeout` after clicking
+  may mean the click landed: read the page before clicking again.
+- **Every action reply** carries `visual_change` (`changed`, `ratio`, `region` in CSS px,
+  `region_px` in pixels of the last screenshot). When it happened, it also carries
+  `new_tab`, `dialogs` and `download`.
+- **Downloads.** An undeclared download is cancelled (`download_blocked`). Repeat the call
+  with `download=true`, which asks for one file and ends with the call.
+- **Dialogs.** Dialogs never block the page. `handle_dialog` answers only the dialog
+  raised by your very next acting call. Arm it right before that call, and again before a
+  retry.
+- **Forms.** Read a form with `read_form` before filling it, and check `usable`. A rich
+  editor body needs `set_editor`. Keep an item private with `save_draft`. `publish` takes
+  both the live control and the submit control, and only after the user approved the
+  exact item.
+- **Batches.** `run_steps` stops at the first step that is not `ok` and names it. Steps
+  after it did not run.
+- **Waiting.** `wait_for` returns `timeout` with `last_seen` instead of failing.
+  `visual_stable=true` waits for the screen to settle.
+
 ## Hygiene
 
 - Read before acting: `read_page`, `get_url`, or a screenshot.

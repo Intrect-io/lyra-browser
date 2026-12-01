@@ -325,56 +325,18 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         y: float | None = None,
         capture: bool = False,
     ) -> dict:
-        """Click the first element matching ``selector`` (CSS or Playwright text=).
+        """Click the first element matching `selector` (CSS, `text=`, or an `aria-ref=` from
+        read_page's tree), or the point `x`, `y` of the latest screenshot.
 
-        Set ``submits=true`` when the control sends a form or completes a
-        purchase — that asks for the permission it needs. If the page submits
-        anyway without you declaring it, the request is stopped, so declare it
-        when you mean it. ``reason`` is shown to the user when they are asked.
+        Declare `submits=true` when the click sends a form and `download=true` when it saves a
+        file: an undeclared send is stopped (`blocked_by_policy`; the tab did not move: ask for
+        the destination with navigate, `redirected_to` names it) and an undeclared download is
+        cancelled (`download_blocked`). `reason` is shown when the user is asked.
 
-        Fails fast instead of hanging. A selector that matches nothing answers
-        ``not_found``, and a match that cannot be used ``hidden`` or ``disabled``
-        — each after at most a few seconds' wait for a page that is still
-        building or enabling its controls, and before anyone is asked. Once
-        clicking, ``timeout_ms`` (default 10000, max 30000) bounds the wait, and
-        a failure answers ``timeout`` (the click may have landed — look at the
-        page before clicking again), ``element_not_actionable`` (covered,
-        detached) or ``page_closed``.
-
-        The reply says how many elements matched (``matches``; the first is
-        clicked) and what was hit (``clicked``: tag, role, name), so a wrong
-        pick is visible.
-
-        If the click makes the page navigate and the browser refuses it — no
-        approval covers the destination, or a form was sent without
-        ``submits=true`` — the reply is ``blocked_by_policy`` (with ``url``, where
-        the tab still stands, and ``redirected_to`` when the site redirected the
-        browser elsewhere) and the tab has not moved: ``navigate`` to the
-        destination to be asked for it. A click that opens a tab answers
-        ``new_tab: true`` and ``tab_count``; the new tab is the one every later
-        call reads and acts on (``tabs`` goes back).
-
-        Set ``download=true`` when the click is meant to save a file: that asks for
-        permission to write one, and the reply carries ``download`` (``filename``,
-        ``path``, ``bytes``, ``url_origin``) once it is saved. A click that starts a
-        download without it is cancelled and answered ``download_blocked`` — nothing
-        is saved, so repeat the click with ``download=true``. The permission pays for
-        one file and ends with the call.
-
-        A native dialog the page raised is answered at once and listed under
-        ``dialogs`` in the reply; ``handle_dialog`` chooses the answer beforehand.
-
-        Instead of a selector, ``x`` and ``y`` click a point: pixels of the latest
-        ``screenshot`` of this page (its ``scale`` is applied for you), for what has
-        no element to name — a canvas, a map, a drawn button. The same permissions
-        apply (declare ``submits``/``download`` as for a selector). A point that is
-        not on screen any more answers ``outside_viewport``: take a new screenshot.
-
-        The reply's ``visual_change`` (``changed``, ``ratio``, ``region`` in CSS px, and
-        ``region_px`` in pixels of the latest screenshot, for ``screenshot(region=...)``)
-        says whether and where the page visibly changed; with a ``screenshot(name=...)``
-        held, ``compare_hint`` names it. ``capture=true`` also returns the image after
-        the action (``image_path``; its ``scale`` serves a later ``click(x, y)``).
+        Fails fast: `not_found`, `hidden`, `disabled`, then `timeout` (it may have landed: read
+        before clicking again), `element_not_actionable`, `page_closed`, `outside_viewport`.
+        Reply: `matches`, `clicked`, `visual_change`, and `new_tab`, `dialogs` or `download` when
+        they happened. `capture=true` adds the after-image.
         """
         if x is not None or y is not None:
             return await _pointer_at(
@@ -475,26 +437,13 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
         capture: bool = False,
     ) -> dict:
-        """Fill ``selector`` with ``value``. The value is redacted from the audit log.
+        """Fill `selector` with `value` (kept out of the audit log). `submit=true` presses Enter
+        after it and declares that the form is sent; a page that sends on typing alone,
+        undeclared, is stopped (`blocked_by_policy`, the tab did not move).
 
-        Set ``submit=true`` to press Enter afterwards, which also asks for
-        permission to send the form. Note that some pages submit on typing alone;
-        that is stopped unless you declared it, and answered ``blocked_by_policy``
-        (the tab has not moved; ``navigate`` to the destination to be asked for it).
-
-        Fails fast like ``click``: ``not_found``, ``hidden`` or ``disabled``
-        before anyone is asked, then ``timeout``, ``element_not_actionable``
-        (read-only, not a text field, detached) or ``page_closed`` within
-        ``timeout_ms`` (default 10000, max 30000) for each step.
-
-        A native dialog the page raised is answered at once and listed under
-        ``dialogs`` in the reply.
-
-        The reply's ``visual_change`` (``changed``, ``ratio``, ``region`` in CSS px, and
-        ``region_px`` in pixels of the latest screenshot, for ``screenshot(region=...)``)
-        says whether and where the page visibly changed; with a ``screenshot(name=...)``
-        held, ``compare_hint`` names it. ``capture=true`` also returns the image after
-        the action (``image_path``; its ``scale`` serves a later ``click(x, y)``).
+        Fails fast like click: `not_found`, `hidden`, `disabled`, `timeout`,
+        `element_not_actionable`, `page_closed`. Reply: `visual_change`, and `dialogs` when one
+        was raised. `capture=true` adds the after-image.
         """
         page, err = await acquire_page(ctx)
         if err:
@@ -565,28 +514,11 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         download: bool = False,
         capture: bool = False,
     ) -> dict:
-        """Press a keyboard key (e.g. 'Enter', 'Escape', 'Control+a') on the page.
-
-        No key is treated as special: Enter, Space and anything else all send
-        whatever the page decides to send, and that is judged when it happens.
-        Set ``submits=true`` if you are deliberately sending a form. A key that
-        makes the page navigate where no approval reaches is answered
-        ``blocked_by_policy`` and the tab has not moved (see ``click``); one that
-        opens a tab answers ``new_tab: true`` and ``tab_count``.
-
-        Set ``download=true`` if the key is meant to save a file: that asks for
-        permission to write one, and the reply carries ``download`` once it is
-        saved. A key that starts a download without it is cancelled and answered
-        ``download_blocked``; repeat it with ``download=true``.
-
-        A native dialog the page raised is answered at once and listed under
-        ``dialogs`` in the reply.
-
-        The reply's ``visual_change`` (``changed``, ``ratio``, ``region`` in CSS px, and
-        ``region_px`` in pixels of the latest screenshot, for ``screenshot(region=...)``)
-        says whether and where the page visibly changed; with a ``screenshot(name=...)``
-        held, ``compare_hint`` names it. ``capture=true`` also returns the image after
-        the action (``image_path``; its ``scale`` serves a later ``click(x, y)``).
+        """Press a key (`Enter`, `Escape`, `Control+a` ...). No key is special: what the page does
+        with it is judged when it happens, so declare `submits=true` when the key sends a form
+        and `download=true` when it saves a file (else `blocked_by_policy` / `download_blocked`).
+        Reply: `visual_change`, and `new_tab`, `dialogs` or `download` when they happened.
+        `capture=true` adds the after-image.
         """
         page, err = await acquire_page(ctx)
         if err:
@@ -638,27 +570,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         y: float | None = None,
         capture: bool = False,
     ) -> dict:
-        """Move the pointer over the first element matching ``selector``.
-
-        For menus and tooltips that only open while the pointer is on their
-        trigger: hover, then ``click`` the item that appeared. Nothing is
-        pressed, so no form is sent by it.
-
-        Fails fast like ``click``: ``not_found``, ``hidden`` or ``disabled``
-        before anyone is asked, then ``timeout``, ``element_not_actionable``
-        (covered, detached) or ``page_closed`` within ``timeout_ms`` (default
-        10000, max 30000). The reply says how many elements matched (``matches``;
-        the first is hovered) and what was hovered (``hovered``: tag, role, name).
-        A page that navigates where no approval reaches as the pointer arrives is
-        answered ``blocked_by_policy`` (see ``click``).
-
-        ``x`` and ``y`` hover a point instead: pixels of the latest ``screenshot``.
-
-        The reply's ``visual_change`` (``changed``, ``ratio``, ``region`` in CSS px, and
-        ``region_px`` in pixels of the latest screenshot, for ``screenshot(region=...)``)
-        says whether and where the page visibly changed; with a ``screenshot(name=...)``
-        held, ``compare_hint`` names it. ``capture=true`` also returns the image after
-        the action (``image_path``; its ``scale`` serves a later ``click(x, y)``).
+        """Move the pointer over the first element matching `selector`, or the point `x`, `y` of the
+        latest screenshot: for menus and tooltips, then click what appeared. Nothing is pressed.
+        Fails fast like click; a navigation it sets off where no approval reaches is
+        `blocked_by_policy`. Reply: `matches`, `hovered`, `visual_change`.
         """
         if x is not None or y is not None:
             return await _pointer_at(
@@ -748,28 +663,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
         capture: bool = False,
     ) -> dict:
-        """Scroll the page. Give exactly one of ``to``, ``by_y`` or ``selector``.
-
-        - ``to='top'`` / ``to='bottom'``: jump to that end of the document.
-        - ``by_y``: scroll by that many pixels, positive down and negative up
-          (at most 20000 either way per call), with the mouse wheel.
-        - ``selector``: bring the first matching element into view.
-
-        Pages that load more as you reach the end (feeds, lazy lists) grow
-        after a scroll, so call ``scroll(to='bottom')`` again until the reply
-        says ``at_bottom``. The reply is ``scroll_y``, ``scroll_height`` and
-        ``at_bottom`` once the position has settled. A ``scroll`` that moved
-        nothing says so: the content may sit in an inner scrolling panel, which
-        ``selector`` on an element inside it reaches.
-
-        ``selector`` fails fast like ``click`` (``not_found``, ``hidden``,
-        ``disabled``, ``timeout``, ``page_closed``).
-
-        The reply's ``visual_change`` (``changed``, ``ratio``, ``region`` in CSS px, and
-        ``region_px`` in pixels of the latest screenshot, for ``screenshot(region=...)``)
-        says whether and where the page visibly changed; with a ``screenshot(name=...)``
-        held, ``compare_hint`` names it. ``capture=true`` also returns the image after
-        the action (``image_path``; its ``scale`` serves a later ``click(x, y)``).
+        """Scroll by exactly one of `to` (`top`/`bottom`), `by_y` (pixels, at most 20000 either way)
+        or `selector` (into view). Reply: `scroll_y`, `scroll_height`, `at_bottom`,
+        `visual_change`. A feed that grows: scroll to the bottom again until `at_bottom`. Nothing
+        moved: the content may sit in an inner panel; scroll to a `selector` inside it.
         """
         chosen = [
             name for name, given in (("to", to), ("by_y", by_y), ("selector", selector)) if given

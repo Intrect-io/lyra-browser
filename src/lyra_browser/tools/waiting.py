@@ -176,34 +176,14 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         timeout_ms: int = 10000,
         visual_stable: bool = False,
     ) -> dict:
-        """Wait until the page is ready, instead of sleeping or clicking to pass time.
+        """Wait for exactly one condition instead of sleeping: `text` in the visible text (with
+        `state="hidden"`: gone), `selector` reaching `state` (`visible` default, `hidden`,
+        `attached`, `detached`), `url` matching a glob (`**/checkout**`), `load_state`, or
+        `visual_stable=true` (the screen stops changing).
 
-        Give exactly one condition:
-
-        - ``text``: the phrase is in the page's visible text — what ``read_page``
-          returns. Whitespace does not matter, case does. ``state="hidden"``
-          waits for it to be gone instead (a "Loading..." message).
-        - ``selector``: an element matching it (CSS or Playwright ``text=``)
-          reaches ``state``: ``visible`` (default), ``hidden``, ``attached`` or
-          ``detached``.
-        - ``url``: the tab's URL matches. A glob over the whole URL, so use
-          ``**/checkout**`` or ``https://site.example/cart*``, not ``checkout``.
-        - ``load_state``: ``load``, ``domcontentloaded`` or ``networkidle``.
-
-        Waits up to ``timeout_ms`` (default 10000, never more than 30000) and
-        returns ``{"status": "ok", "waited_ms"}``. Running out of time is an
-        answer, not a failure: ``{"status": "timeout", "waited_ms", "last_seen"}``,
-        where ``last_seen`` is a short excerpt of the page text (the URL for a
-        ``url`` wait) so you can see why. Bad arguments return ``error``.
-
-        Use it after ``navigate`` or an action when the page draws content late: a
-        page that renders 300ms after load looks empty to ``read_page`` until this
-        returns. It only reads, so it needs no approval and works while the user
-        has taken over.
-
-        ``visual_stable=true`` (alone) waits until the page stops changing on
-        screen — animations, late images, web fonts: two frames 150 ms apart are
-        the same. ``stable`` says whether it did within ``timeout_ms``.
+        `timeout_ms` default 10000, max 30000. Running out of time is an answer:
+        `status="timeout"` with `last_seen`. It only reads: no approval, and it works during a
+        takeover.
         """
         conditions = {"text": text, "selector": selector, "url": url, "load_state": load_state}
         if visual_stable:

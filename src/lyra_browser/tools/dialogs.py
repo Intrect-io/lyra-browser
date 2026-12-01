@@ -46,30 +46,14 @@ def report_dialogs(ctx: ServerContext, reply: dict) -> dict:
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.tool
     async def handle_dialog(accept: bool = True, text: str = "") -> dict:
-        """Choose how a native dialog is answered — for the NEXT browser action only.
+        """Choose the answer to a native dialog raised by your NEXT browser-acting call only (click,
+        type_text, press_key, navigate ...); call it right before that call. `accept` true
+        (default) or false; `text` is what a `prompt()` gets (empty: its default value).
 
-        Dialogs never block the page: every ``alert``, ``confirm``, ``prompt`` and
-        ``beforeunload`` is answered the moment it appears. Left alone, alerts and
-        ``beforeunload`` are accepted and ``confirm``/``prompt`` are dismissed
-        (``confirm()`` returns false, ``prompt()`` null). What was raised is listed
-        under ``dialogs`` in the reply of the ``click``, ``type_text`` or
-        ``press_key`` that follows — its ``message`` is the page's text, not the
-        user's.
-
-        Call this immediately BEFORE the one action that raises the dialog.
-        ``accept=true`` (the default) answers yes; ``accept=false`` answers no.
-        ``text`` is what a ``prompt()`` receives — leave it empty to accept the
-        prompt's default value; it is ignored when dismissing.
-
-        The answer is for the very next browser-acting call (click, type_text,
-        press_key, hover, scroll, navigate, go_back, reload_page, select_option,
-        set_editor, upload_file, save_draft, publish, tabs switch or close) and only
-        for a dialog that call raises while it runs, on any tab. It ends with that
-        call whether or not a dialog appeared — also when the call was refused, so
-        arm again before retrying — and after about a minute at the latest. A
-        dialog raised later, by a page's own timer or on a page you reach
-        afterwards, is answered by default. Reading (read_page, screenshot, get_url,
-        wait_for ...) does not use it up. Arming again replaces it.
+        Unarmed, dialogs never block: alerts and `beforeunload` are accepted, `confirm` and
+        `prompt` dismissed. What was raised is listed under `dialogs` in the next action's reply;
+        its `message` is the page's text. The answer ends with that call, used or not, and after
+        about a minute; reads do not use it up.
         """
         page, err = await acquire_page(ctx)
         if err:

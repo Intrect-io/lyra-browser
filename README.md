@@ -77,7 +77,9 @@ written:
   field carries `usable` — false means it is in the DOM but hidden or disabled
   right now, which is how a form keeps a section it has not revealed (measured on
   KVR: `event_country` sits in the Deal/Offer block). Check `usable` instead of
-  finding out through a 30s locator timeout.
+  finding out through a 30s locator timeout. `whole_page=true` adds the controls a
+  page attached outside the form. A picker or editor dialog is often appended to
+  the body, and a field found there is still posted with the form.
 - `select_option` — a `<select>` is not a click target. Chooses by `value`,
   `label` or `index`, and fires `change` the way a page listens for it. Pass
   `submits=true` when the choice posts. Answers `hidden` or `disabled` by name
@@ -116,8 +118,10 @@ private; `publish` is the only way out, and it is `PUBLISH`-gated and single-use
 The intended flow is: fill the form → `read_draft` → show the human → only then,
 on an explicit yes, `publish`.
 
-On KVR this matches the page: a new item opens on `Draft` and stays there until
-the publish radio is switched, so a form that is merely filled is not visible to
+On KVR this matches the page: a new item opens on `Draft` (`is_draft=1`) and stays
+there until the publish radio is switched. That radio is `input[name=is_draft][value='0']`
+on a news item and `input[name=is_live][value='1']` on a product; the form's own Submit
+(`Submit` on a news item, `Add` on a product) is what sends it, so a form that is merely filled is not visible to
 anyone. A form sent without the publish control set saves as a draft — which also
 means every writing tool must stay away from Submit, since KVR has no separate
 "save draft" button. That is why `publish` sends the form itself rather than
@@ -125,6 +129,25 @@ leaving the send to `click`.
 
 `UPLOAD` and `PUBLISH` are single-use: a file handed to a page, and content shown
 to an audience, cannot be recalled.
+
+### Handing a step to the person
+
+Each of these assumes somebody is looking at the window. Headless, each answers
+`unattended` and changes nothing.
+
+- `ask_user_to_do(instruction, selector)` is for what the agent must not do itself:
+  credentials, a CAPTCHA, 2FA, a payment. It highlights `selector` and answers
+  `awaiting_user`. Relay the instruction, then watch with reading tools (`read_page`,
+  `get_url`, `screenshot`, `wait_for`).
+- Until the agent's next acting call, the window is the person's. The pages they open
+  and the forms they send are not judged against the agent's approvals. That next call
+  takes the window back, so do not act until the step is done.
+- `request_takeover(reason)` hands the window over. Every acting tool answers
+  `takeover_active` until the person hands it back.
+- `resume_after_takeover` takes the window back through the consent channel, like any
+  other approval. On a client without elicitation it is recorded as the model's own
+  assertion (`consent_channel=legacy`).
+- `highlight_element(selector)` outlines what the agent means.
 
 ## Reading and acting on a page
 
@@ -518,7 +541,7 @@ What Chrome's DevTools panels show, as tools. What they return was produced by t
   log), credential headers (`Cookie`, `Set-Cookie`, `Authorization`, `*-token`, `*-key`,
   …) are always `<redacted>` — `INSPECT` does not unredact them — and bodies are never
   buffered: `network_request(body=true)` asks Chrome for one, which may already have let
-  it go.
+  it go (`body_error`).
 - **`evaluate` is gated because the guard cannot see what it does.** A `fetch()` POST is
   not a document request, so the navigation guard never judges it; the single-use
   `EVALUATE` grant, whose prompt shows the expression, is the only gate. The expression is
@@ -1841,6 +1864,22 @@ x11vnc on a free display and loopback port, never the host's install.
   | generic, hermes, remote | 48,675 | 32,858 (68%) |
   | claude-code | 59,041 | 41,066 (70%) |
   | lyra-uat default set | 34,392 | 23,784 (69%) |
+
+  The tool descriptions now state each tool's contract and nothing more. What a model
+  must keep is pinned by `tests/test_tool_contracts.py`, together with the budget:
+  description text at most 40% of the above, the whole list at most 60%. The long-form
+  guidance moved to this README and the plugin's skill.
+  `docs/measurements/context/after.json` (2026-12-02):
+
+  | client | tool list (chars) | of which description text |
+  |---|---|---|
+  | generic, hermes, remote | 28,080 (58%) | 12,263 (37%) |
+  | claude-code | 32,518 (55%) | 14,543 (35%) |
+  | lyra-uat default set | 18,988 (55%) | 8,380 (35%) |
+
+  At ~4 characters a token, a client that sends every schema with each request now
+  sends about 5.1k fewer tokens per turn as a generic client, and 6.6k fewer as
+  claude-code with tool search off.
 
   The lyra-uat persona system prompt is another 5,298 characters. A client that sends
   every schema with every request pays for the whole list on every turn: Hermes, a
