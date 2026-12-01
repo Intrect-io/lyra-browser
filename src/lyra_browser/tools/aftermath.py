@@ -37,7 +37,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from ..context import ServerContext
+from ..context import ServerContext, visible_pages
 from ..enforcement import refused_envelope
 
 # How long a verdict or a tab that has not shown yet is waited for, counted from when the
@@ -76,7 +76,7 @@ class Aftermath:
         self._linger_s = linger_s
         self._page = page
         self._refusals = ctx.guard.refusals if ctx.guard else 0
-        self._tabs = ctx.session.open_pages()
+        self._tabs = visible_pages(ctx)
         self._url = page.url
         self._acted = 0.0
 
@@ -92,7 +92,9 @@ class Aftermath:
         """
         ctx = self._ctx
         await self._linger()
-        tabs = ctx.session.open_pages()
+        # Spaces on: a popup is given to its opener's space by a task; let it finish.
+        await ctx.spaces.settle()
+        tabs = visible_pages(ctx)
         if any(tab not in self._tabs for tab in tabs):
             reply["new_tab"] = True
             reply["tab_count"] = len(tabs)
@@ -127,7 +129,7 @@ class Aftermath:
         return (
             (guard is None or guard.refusals <= self._refusals)
             and self._page.url == self._url
-            and not any(tab not in self._tabs for tab in self._ctx.session.open_pages())
+            and not any(tab not in self._tabs for tab in visible_pages(self._ctx))
         )
 
 

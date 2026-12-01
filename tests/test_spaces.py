@@ -122,3 +122,172 @@ def test_audit_rows_keep_their_shape_until_a_space_is_tagged(make_ctx):
     rows = [json.loads(line) for line in ctx.config.audit_path.read_text().splitlines()]
     assert "space" not in rows[0]
     assert rows[1]["space"] == "s-a"
+
+
+# ---- spaces on ------------------------------------------------------------------------
+
+from lyra_browser.audit import AuditLog  # noqa: E402
+from lyra_browser.config import Config  # noqa: E402
+from lyra_browser.enforcement import NavigationGuard  # noqa: E402
+from lyra_browser.spaces import CALLER  # noqa: E402
+
+EXAMPLE = parse_origin("https://example.com/")
+
+
+class _Frame:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.parent_frame = None
+
+
+class _Paused:
+    """What the cdp sidecar hands the guard: a request with the target it came from."""
+
+    def __init__(self, target_id: str, url: str = "https://elsewhere.example/") -> None:
+        self.target_id = target_id
+        self.url = url
+        self.method = "GET"
+        self.post_data = None
+        self.redirected_from = None
+
+    def is_navigation_request(self) -> bool:
+        return True
+
+    @property
+    def frame(self) -> _Frame:
+        return _Frame("https://example.com/")
+
+
+def _registry() -> SpaceRegistry:
+    holder = Space(
+        perms=PermissionStore(ttl_s=600),
+        snapshots=Snapshots(),
+        collab=CollaborationState(require_approval=True),
+    )
+    return SpaceRegistry(holder, concurrent=True)
+
+
+def _guarded(tmp_path, consent: str = "auto"):
+    cfg = Config(consent_channel=consent)
+    cfg.data_dir = tmp_path
+    cfg.__post_init__()
+    spaces = _registry()
+    guard = NavigationGuard(
+        cfg,
+        spaces.holder.perms,
+        AuditLog(cfg.audit_path),
+        mode="enforce",
+        collab=spaces.holder.collab,
+    )
+    guard.key_of = lambda request: spaces.owner_of_target(getattr(request, "target_id", ""))
+    guard.target_attached = spaces.inherit_target
+    return spaces, guard, cfg
+
+
+def test_spaces_on_share_one_grants_store_and_release_only_their_own():
+    spaces = _registry()
+    a, b = spaces.get_or_create("a"), spaces.get_or_create("b")
+    assert spaces.all() == [a, b] and a is spaces.get_or_create("a")
+    assert a.perms is b.perms and a.snapshots is not b.snapshots
+    a.perms.grant("a", SITE, Capability.NAVIGATE)
+    b.perms.grant("b", SITE, Capability.NAVIGATE)
+    a.release()
+    assert not a.perms.check("a", SITE, Capability.NAVIGATE)
+    assert b.perms.check("b", SITE, Capability.NAVIGATE), "b's grant survives a's release"
+    assert a.tag != b.tag and (a.tag or "").startswith("s-"), "a label, never the session id"
+
+
+def test_a_popup_and_an_iframe_inherit_their_owner_at_attach():
+    spaces = _registry()
+    a = spaces.get_or_create("a")
+    spaces.assign_target("T-a", a)
+    assert spaces.inherit_target("T-popup", "T-a") == "a"
+    assert spaces.inherit_target("T-frame", "T-popup") == "a"
+    assert spaces.inherit_target("T-user", None) is None
+    assert spaces.inherit_target("T-orphan", "T-unknown") is None
+    assert {"T-a", "T-popup", "T-frame"} <= a.targets
+    spaces.remove(a)
+    assert spaces.owner_of_target("T-popup") is None
+
+
+def test_the_guard_judges_a_request_by_the_owner_of_its_tab(tmp_path):
+    spaces, guard, cfg = _guarded(tmp_path)
+    a, b = spaces.get_or_create("a"), spaces.get_or_create("b")
+    spaces.assign_target("T-a", a)
+    spaces.assign_target("T-b", b)
+    target = parse_origin("https://elsewhere.example/")
+    a.perms.grant("a", target, Capability.NAVIGATE)
+    guard.session_key = "b"  # "whoever called last" must not matter
+
+    assert guard.decide(_Paused("T-a")) is True
+    assert guard.decide(_Paused("T-b")) is False
+    rows = [json.loads(line) for line in cfg.audit_path.read_text().splitlines()]
+    assert [r["args"]["space"] for r in rows] == [a.tag, b.tag]
+
+
+def test_a_request_no_space_owns_is_refused_even_on_the_autonomous_channel(tmp_path):
+    spaces, guard, cfg = _guarded(tmp_path, consent="autonomous")
+    a = spaces.get_or_create("a")
+    a.perms.grant("a", parse_origin("https://elsewhere.example/"), Capability.NAVIGATE)
+
+    assert guard.decide(_Paused("T-nobody")) is False
+    row = json.loads(cfg.audit_path.read_text().splitlines()[-1])
+    assert row["status"] == "unattributed" and row["args"]["space"] == "(none)"
+    assert not a.perms.check(
+        "\x00nobody", parse_origin("https://elsewhere.example/"), Capability.NAVIGATE
+    )
+
+
+def test_refusals_are_counted_per_space(tmp_path):
+    spaces, guard, _cfg = _guarded(tmp_path)
+    a, b = spaces.get_or_create("a"), spaces.get_or_create("b")
+    spaces.assign_target("T-a", a)
+    spaces.assign_target("T-b", b)
+    guard.decide(_Paused("T-b"))
+    token = CALLER.set("a")
+    try:
+        assert guard.refusals == 0, "b's refusal is not a's"
+    finally:
+        CALLER.reset(token)
+    token = CALLER.set("b")
+    try:
+        assert guard.refusals == 1
+    finally:
+        CALLER.reset(token)
+
+
+def test_the_users_turn_does_not_wave_through_a_space(tmp_path):
+    spaces, guard, _cfg = _guarded(tmp_path)
+    b = spaces.get_or_create("b")
+    spaces.assign_target("T-b", b)
+    spaces.holder.collab.hand_to_user()
+    assert guard.decide(_Paused("T-b")) is False
+
+
+async def test_handing_over_and_reading_the_shared_logs_are_off_with_spaces(
+    tmp_path, page, tools_of
+):
+    from conftest import FakeSession
+    from lyra_browser.context import ServerContext
+
+    cfg = Config(spaces=True, headless=False)
+    cfg.data_dir = tmp_path
+    cfg.__post_init__()
+    ctx = ServerContext(
+        config=cfg,
+        session=FakeSession(page),
+        audit=AuditLog(cfg.audit_path),
+        collab=CollaborationState(require_approval=True),
+    )
+    assert cfg.guard_backend == "cdp", "spaces take the cdp guard"
+    tools = await tools_of(ctx)
+    for name, args in (
+        ("ask_user_to_do", {"instruction": "log in"}),
+        ("request_takeover", {"reason": "captcha"}),
+        ("resume_after_takeover", {}),
+        ("console_messages", {}),
+        ("network_requests", {}),
+        ("export_har", {}),
+    ):
+        result = await tools[name](**args)
+        assert result["status"] == "unavailable_with_spaces", (name, result)
