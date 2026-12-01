@@ -134,39 +134,38 @@ def test_what_the_bounded_log_let_go_is_counted_per_space():
     assert recorder.network(viewer=ALL)["dropped"] == 1
 
 
-async def test_the_tools_read_the_callers_log_only(tmp_path, page, tools_of):
+async def test_the_tools_read_the_callers_log_only(tmp_path, page, tools_of, monkeypatch):
+    import lyra_browser.context as context
     from test_spaces import _spaces_ctx
 
     ctx = _spaces_ctx(tmp_path, page)
     tools = await tools_of(ctx)
+    page.is_closed = lambda: False
     a = ctx.spaces.get_or_create("a")
-    ctx.spaces.get_or_create("b")
     a.pages.append(page)
     ctx.devtools.attach(page)
     _request(page, "https://start.example/api")
 
-    token = CALLER.set("a")
-    try:
-        mine = await tools["network_requests"]()
-        assert mine["status"] == "ok" and len(mine["entries"]) == 1
-        a_id = mine["entries"][0]["id"]
-        # (its "status" is the HTTP status: summary() fills it in)
-        assert (await tools["network_request"](id=a_id)).get("id") == a_id
-        har = await tools["export_har"]()
-        assert har["status"] == "ok" and har["entries"] == 1
-    finally:
-        CALLER.reset(token)
+    # The tools name the caller's space from its MCP session, as a real call would.
+    monkeypatch.setattr(context, "_live_session_id", lambda: "a")
+    mine = await tools["network_requests"]()
+    assert mine["status"] == "ok" and len(mine["entries"]) == 1
+    a_id = mine["entries"][0]["id"]
+    # (its "status" is the HTTP status: summary() fills it in)
+    assert (await tools["network_request"](id=a_id)).get("id") == a_id
+    har = await tools["export_har"]()
+    assert har["status"] == "ok" and har["entries"] == 1
+    assert CALLER.get() == "a"
 
-    token = CALLER.set("b")
-    try:
-        theirs = await tools["network_requests"]()
-        assert theirs["status"] == "ok" and theirs["entries"] == []
-        assert theirs["counts"]["requests"] == 0
-        assert (await tools["network_request"](id=a_id))["status"] == "not_found"
-        har = await tools["export_har"]()
-        assert har["status"] == "ok" and har["entries"] == 0
-        console = await tools["console_messages"](capture=True)
-        assert console["capture"] is True
-        assert "console" not in page.listeners, "B's switch must not reach A's tab"
-    finally:
-        CALLER.reset(token)
+    monkeypatch.setattr(context, "_live_session_id", lambda: "b")
+    theirs = await tools["network_requests"]()
+    assert theirs["status"] == "ok" and theirs["entries"] == []
+    assert theirs["counts"]["requests"] == 0
+    assert (await tools["network_request"](id=a_id))["status"] == "not_found"
+    har = await tools["export_har"]()
+    assert har["status"] == "ok" and har["entries"] == 0
+    console = await tools["console_messages"](capture=True)
+    assert console["capture"] is True
+    assert "console" not in page.listeners, "B's switch must not reach A's tab"
+    monkeypatch.setattr(context, "_live_session_id", lambda: "a")
+    assert (await tools["console_messages"]())["capture"] is False, "and A's is still off"

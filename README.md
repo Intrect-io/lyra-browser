@@ -1127,6 +1127,7 @@ first call. Off by default: it is opt-in while real use measures it.
 | Grants | what its session was approved for | — |
 | Navigation judging | by the space that owns the tab a request came from | — |
 | Refusals (`blocked_by_policy`), captures (`screenshot(name=...)`) | its own | — |
+| Console and network log (`console_messages`, `network_requests`, `network_request`, `export_har`) | its own tabs' entries, its own console switch | — |
 | Hand-off (`ask_user_to_do`, `request_takeover`, `resume_after_takeover`) | stands down that space's tools and waves through that space's tabs only | — |
 | Downloads | paid for by the owner of the tab they arrived on | the download dir |
 | Cookies, local storage, the profile, the screen | — | one browser, one profile |
@@ -1145,16 +1146,25 @@ first call. Off by default: it is opt-in while real use measures it.
 - **Ending.** `close_browser` closes the caller's tabs and drops its grants; a space idle
   past `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` is let go the same way on another session's
   next call. The browser itself closes only when nobody else has a tab.
-- **Not yet per space**: the console and network log (`console_messages`,
-  `network_requests`, `network_request`, `export_har`) spans every tab, so with spaces
-  on those answer `unavailable_with_spaces`. Native dialogs are answered by one listener
-  for the whole browser.
+- **The console and network log.** Each entry belongs to the space whose tab it came
+  from. A popup's first requests, recorded before the popup is adopted, are attributed
+  when they are first read. A space reads its own entries only. Another space's request
+  id answers `not_found`, and its traffic is left out of an `export_har`. An entry of a
+  tab no space owns is shown to nobody. `console_messages(capture=true)` turns capture
+  on for the caller's tabs only, so one session never sends `Runtime.enable` to
+  another's pages. Request numbers are shared across spaces, so a gap in `seq` shows
+  only that something else was recorded.
+- **Not yet per space**: native dialogs are answered by one listener for the whole
+  browser.
 - The audit trail tags each navigation verdict with `space` (a label such as `s-1a2b3c4d`,
   never the session id) and records `unattributed` for a request no space owns.
 
 Measured 2026-12-02 by `scripts/verify_spaces_e2e.py` (two real streamable-HTTP MCP
 clients on one server; Chrome 157.0.8103.38; `native` and Playwright 1.65.2 drivers):
-32 checks headless and 40 headful (under xvfb), all passing on both drivers. Among them:
+32 checks headless and 40 headful (under xvfb), all passing on both drivers. The
+console and network log per space added 15 checks. They ran on 2026-12-02 (`native`): 47
+headless and 55 headful, all passing. Among them: A's console line, request, request id
+and HAR entries are not B's to read, and B's console switch is its own. Also among them:
 A's approval for a site does not carry B there, and a link B clicks to it on B's own
 page is refused by the guard while the same link clicked by A goes through; B's refusal
 during A's in-flight navigation leaves A's `ok`; A's popup is A's and invisible to B; the

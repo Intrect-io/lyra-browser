@@ -81,6 +81,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send("<title>child</title>")
         elif self.path == "/landing":
             self._send("<title>X</title><h1>X LANDING</h1>")
+        elif self.path.startswith("/log/"):
+            # Writes a console line and sends a request of its own: each space's log.
+            who = self.path.rsplit("/", 1)[1]
+            self._send(
+                f"<title>log {who}</title><script>console.log('line-{who}');"
+                f"fetch('/beacon-{who}')</script>"
+            )
+        elif self.path.startswith("/beacon-"):
+            self._send("ok")
         elif self.path == "/slow":
             time.sleep(2.0)
             self._send("<title>slow</title>")
@@ -168,6 +177,7 @@ async def _spaces_on(home: str, x: str, *, headless: bool = True) -> None:
     try:
         async with a, b:
             await _both_open(a, b, home)
+            await _devtools_per_space(a, b, home)
             if not headless:
                 await _windows_apart(ctx)
                 await _handoff_per_space(ctx, a, b, home, x)
@@ -192,6 +202,66 @@ async def _both_open(a, b, home: str) -> None:
     for name, client in (("A", a), ("B", b)):
         went = await _call(client, "navigate", url=home, confirm=True)
         expect(went.get("status") == "ok", f"{name} reaches the home site", went)
+
+
+async def _devtools_per_space(a, b, home: str) -> None:
+    """Each space reads its own tabs' console and network log, by id too."""
+    on_a = await _call(a, "console_messages", capture=True)
+    expect(on_a.get("capture") is True, "A turns console capture on", on_a)
+    off_b = await _call(b, "console_messages")
+    expect(off_b.get("capture") is False, "B's capture stays off: the switch is A's", off_b)
+    on_b = await _call(b, "console_messages", capture=True)
+    expect(on_b.get("capture") is True, "B turns its own on", on_b)
+    for name, client in (("A", a), ("B", b)):
+        went = await _call(client, "navigate", url=f"{home}log/{name}")
+        expect(went.get("status") == "ok", f"{name} loads a page that logs", went)
+    await asyncio.sleep(1.0)  # the console line and the beacon, after load
+
+    def texts(out: dict) -> list[str]:
+        return [row.get("text", "") for row in out.get("entries", [])]
+
+    lines_a = texts(await _call(a, "console_messages"))
+    lines_b = texts(await _call(b, "console_messages"))
+    expect("line-A" in lines_a and "line-B" not in lines_a, "A reads only its console", lines_a)
+    expect("line-B" in lines_b and "line-A" not in lines_b, "B reads only its console", lines_b)
+
+    def urls(out: dict) -> list[str]:
+        return [row.get("url", "") for row in out.get("entries", [])]
+
+    net_a = await _call(a, "network_requests", url_contains="beacon")
+    net_b = await _call(b, "network_requests", url_contains="beacon")
+    expect(
+        any(u.endswith("/beacon-A") for u in urls(net_a))
+        and not any(u.endswith("/beacon-B") for u in urls(net_a)),
+        "A's network log holds A's request and not B's",
+        urls(net_a),
+    )
+    expect(
+        any(u.endswith("/beacon-B") for u in urls(net_b))
+        and not any(u.endswith("/beacon-A") for u in urls(net_b)),
+        "B's holds B's and not A's",
+        urls(net_b),
+    )
+    all_a = await _call(a, "network_requests")
+    all_b = await _call(b, "network_requests")
+    ids_a = {row["id"] for row in all_a.get("entries", [])}
+    ids_b = {row["id"] for row in all_b.get("entries", [])}
+    expect(ids_a and ids_b and not ids_a & ids_b, "no request is in both logs", (ids_a, ids_b))
+    a_beacon = next(r["id"] for r in net_a["entries"] if r["url"].endswith("/beacon-A"))
+    mine = await _call(a, "network_request", id=a_beacon)
+    expect(mine.get("id") == a_beacon, "A reads its request by id", mine)
+    theirs = await _call(b, "network_request", id=a_beacon)
+    expect(theirs.get("status") == "not_found", "B asking for A's id: not found", theirs)
+    har = await _call(b, "export_har")
+    text = Path(har.get("har_path", "")).read_text() if har.get("har_path") else ""
+    expect(
+        har.get("status") == "ok" and "beacon-B" in text and "beacon-A" not in text,
+        "B's HAR holds B's traffic and none of A's",
+        {k: v for k, v in har.items() if k != "har_path"},
+    )
+    for name, client in (("A", a), ("B", b)):
+        back = await _call(client, "navigate", url=home)
+        expect(back.get("status") == "ok", f"{name} goes home again", back)
 
 
 async def _window_of(page) -> int:
