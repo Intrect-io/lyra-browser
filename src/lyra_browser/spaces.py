@@ -25,6 +25,10 @@ one browser, created on its first call. What keeps them apart:
   opened is the user's.
 - *Captures* are per space.
 
+- *The user's turn and a takeover* are per space: one session handing the browser to the
+  user stands only its own tools down and waves through only its own tabs' navigations.
+- *Windows*: headful, each space works in a window of its own.
+
 Shared, by the nature of one browser: cookies and storage (one profile), and what the
 user can see on the screen.
 """
@@ -154,7 +158,9 @@ class SpaceRegistry:
             space = Space(
                 perms=self.holder.perms,
                 snapshots=Snapshots(),
-                collab=self.holder.collab,
+                # Its own takeover and user turn: one session handing over never waves
+                # through another's navigations.
+                collab=CollaborationState(require_approval=self.holder.collab.require_approval),
                 key=key,
                 tag=tag_for(key),
                 shared_perms=True,
@@ -175,6 +181,11 @@ class SpaceRegistry:
     def caller(self) -> Space | None:
         """The space of the MCP call that is running (spaces on), else None."""
         return self.get(CALLER.get())
+
+    def collab_of(self, key: str | None) -> CollaborationState | None:
+        """The takeover and user-turn state of session ``key``'s space, if it has one."""
+        space = self.get(key)
+        return space.collab if space is not None else None
 
     def owner_of_page(self, page: Any) -> Space | None:
         return next((s for s in self._all if s.owns(page)), None)
@@ -206,3 +217,30 @@ class SpaceRegistry:
         space = self._by_key.get(owner or "")
         if space is not None:
             space.targets.discard(target_id)
+
+
+class CallerCollab:
+    """``ServerContext.collab`` with spaces on: the calling space's takeover and user turn.
+
+    Every tool reads and changes ``ctx.collab`` inside its call; this hands each to the
+    caller's own ``CollaborationState``. Outside a call (no caller) it answers with
+    ``base``, where no turn is ever opened. The guard and downloads, which run outside
+    any call, ask ``SpaceRegistry.collab_of`` for the owner of the tab instead.
+    """
+
+    __slots__ = ("_registry", "base")
+
+    def __init__(self, registry: Any, base: CollaborationState) -> None:
+        object.__setattr__(self, "_registry", registry)
+        object.__setattr__(self, "base", base)
+
+    def _target(self) -> CollaborationState:
+        registry = self._registry()
+        space = registry.caller() if registry is not None else None
+        return space.collab if space is not None else self.base
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._target(), name, value)

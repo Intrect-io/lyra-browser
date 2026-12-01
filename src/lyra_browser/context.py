@@ -17,8 +17,14 @@ from .devtools import DevtoolsRecorder
 from .downloads import Downloads
 from .enforcement import NavigationGuard
 from .permission import PermissionStore
-from .session import BrowserClosed, BrowserSession, BrowserUnavailable, GuardLost
-from .spaces import CALLER, Space, SpaceRegistry
+from .session import (
+    BrowserClosed,
+    BrowserSession,
+    BrowserUnavailable,
+    GuardLost,
+    target_id_of,
+)
+from .spaces import CALLER, CallerCollab, Space, SpaceRegistry
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
@@ -59,6 +65,14 @@ class ServerContext:
     ``{"id", "index"}`` and a callable that runs it, and returns what it returns."""
 
     def __post_init__(self) -> None:
+        # Spaces on: the takeover and the user's turn are each space's own. ``collab`` then
+        # answers for the calling space; the one passed in is the template (and serves
+        # anything outside a call, where no turn is ever open).
+        base_collab = self.collab
+        if self.config.spaces and not isinstance(self.collab, CallerCollab):
+            self.collab = CallerCollab(lambda: self.spaces, base_collab)
+        elif isinstance(self.collab, CallerCollab):
+            base_collab = self.collab.base
         if self.perms is None:
             self.perms = PermissionStore(ttl_s=self.config.grant_ttl_s)
         if self.consent is None:
@@ -87,7 +101,7 @@ class ServerContext:
             self.snapshots = Snapshots()
         if self.spaces is None:
             self.spaces = SpaceRegistry(
-                Space(perms=self.perms, snapshots=self.snapshots, collab=self.collab),
+                Space(perms=self.perms, snapshots=self.snapshots, collab=base_collab),
                 concurrent=self.config.spaces,
             )
         if self.spaces.concurrent:
@@ -98,6 +112,8 @@ class ServerContext:
                 getattr(request, "target_id", "") or ""
             )
             self.guard.target_attached = spaces.inherit_target
+            self.guard.collab_of = spaces.collab_of
+            self.downloads.collab_of = spaces.collab_of
             self.session.on_new_tab = lambda page: adopt_new_tab(self, page)
             self.downloads.owner_of = lambda page: (
                 owner.key if (owner := spaces.owner_of_page(page)) is not None else None
@@ -391,7 +407,9 @@ async def _space_page(ctx: ServerContext, space: Space, *, revive: bool) -> Page
             if ctx.spaces.owner_of_page(first) is None:
                 page = first
         if page is None:
-            page = await ctx.session.new_tab()
+            # Headful, a space works in a window of its own: its tabs never land among
+            # another session's, and the user can tell whose window is whose.
+            page = await ctx.session.new_tab(new_window=ctx.config.attended)
         await _give(ctx, space, page)
         return page
 
@@ -403,22 +421,6 @@ async def _give(ctx: ServerContext, space: Space, page: Page) -> None:
     target = await target_id_of(page)
     if target:
         ctx.spaces.assign_target(target, space)
-
-
-async def target_id_of(page: Any) -> str:
-    """The CDP target id of a tab: the native driver knows it; Playwright is asked."""
-    known = getattr(page, "target_id", None)
-    if isinstance(known, str) and known:
-        return known
-    try:
-        session = await page.context.new_cdp_session(page)
-        try:
-            info = await session.send("Target.getTargetInfo")
-        finally:
-            await session.detach()
-        return str(info.get("targetInfo", {}).get("targetId", ""))
-    except Exception:  # noqa: BLE001 — no id: the tab's requests are judged as nobody's
-        return ""
 
 
 def adopt_new_tab(ctx: ServerContext, page: Page) -> None:

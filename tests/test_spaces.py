@@ -181,6 +181,7 @@ def _guarded(tmp_path, consent: str = "auto"):
     )
     guard.key_of = lambda request: spaces.owner_of_target(getattr(request, "target_id", ""))
     guard.target_attached = spaces.inherit_target
+    guard.collab_of = spaces.collab_of
     return spaces, guard, cfg
 
 
@@ -264,30 +265,58 @@ def test_the_users_turn_does_not_wave_through_a_space(tmp_path):
     assert guard.decide(_Paused("T-b")) is False
 
 
-async def test_handing_over_and_reading_the_shared_logs_are_off_with_spaces(
-    tmp_path, page, tools_of
-):
+def _spaces_ctx(tmp_path, page):
     from conftest import FakeSession
     from lyra_browser.context import ServerContext
 
     cfg = Config(spaces=True, headless=False)
     cfg.data_dir = tmp_path
     cfg.__post_init__()
-    ctx = ServerContext(
+    return ServerContext(
         config=cfg,
         session=FakeSession(page),
         audit=AuditLog(cfg.audit_path),
         collab=CollaborationState(require_approval=True),
     )
-    assert cfg.guard_backend == "cdp", "spaces take the cdp guard"
+
+
+async def test_reading_the_shared_logs_is_off_with_spaces(tmp_path, page, tools_of):
+    ctx = _spaces_ctx(tmp_path, page)
+    assert ctx.config.guard_backend == "cdp", "spaces take the cdp guard"
     tools = await tools_of(ctx)
-    for name, args in (
-        ("ask_user_to_do", {"instruction": "log in"}),
-        ("request_takeover", {"reason": "captcha"}),
-        ("resume_after_takeover", {}),
-        ("console_messages", {}),
-        ("network_requests", {}),
-        ("export_har", {}),
-    ):
-        result = await tools[name](**args)
+    for name in ("console_messages", "network_requests", "export_har"):
+        result = await tools[name]()
         assert result["status"] == "unavailable_with_spaces", (name, result)
+
+
+def test_each_space_has_its_own_takeover_and_user_turn(tmp_path, page):
+    ctx = _spaces_ctx(tmp_path, page)
+    a, b = ctx.spaces.get_or_create("a"), ctx.spaces.get_or_create("b")
+    assert a.collab is not b.collab
+    token = CALLER.set("a")
+    try:
+        ctx.collab.hand_to_user()
+        ctx.collab.takeover = True
+    finally:
+        CALLER.reset(token)
+    token = CALLER.set("b")
+    try:
+        assert ctx.collab.user_turn is False and ctx.collab.takeover is False
+        ctx.collab.assert_agent_may_act()  # b is not stood down by a's takeover
+    finally:
+        CALLER.reset(token)
+    assert a.collab.user_turn is True and a.collab.takeover is True
+    assert ctx.collab.user_turn is False, "outside a call, no turn is open"
+
+
+def test_the_users_turn_waves_through_only_its_own_spaces_tabs(tmp_path, page):
+    ctx = _spaces_ctx(tmp_path, page)
+    a, b = ctx.spaces.get_or_create("a"), ctx.spaces.get_or_create("b")
+    ctx.spaces.assign_target("T-a", a)
+    ctx.spaces.assign_target("T-b", b)
+    ctx.guard._mode = "enforce"
+    a.collab.hand_to_user()
+    assert ctx.guard.decide(_Paused("T-a")) is True, "the user, in a's window, is let through"
+    assert ctx.guard.decide(_Paused("T-b")) is False, "b's tab is still judged by b's grants"
+    rows = [json.loads(x) for x in ctx.config.audit_path.read_text().splitlines()]
+    assert [r["status"] for r in rows if r["tool"] == "navigation"] == ["user_driven", "denied"]
