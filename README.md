@@ -1023,6 +1023,10 @@ a running browser would leave the previous holder's document loaded and still
 able to start navigations, which the guard would then judge, and charge, against
 whoever now holds the session.
 
+That is the default. With `LYRA_BROWSER_SPACES=1` the server serves several sessions at
+once instead, each in a space of its own; see
+[Spaces](#spaces-several-sessions-one-browser-lyra_browser_spaces).
+
 **Who is answering.** `auto` asks the user through MCP elicitation, where the
 model cannot forge the answer. Only a client that cannot be asked at all — no
 elicitation handler, no live request — falls back to honouring `confirm=true`,
@@ -1099,6 +1103,56 @@ the user's sign-in, CAPTCHA or payment navigates as theirs (`user_driven`, `reas
 so does closing the browser or handing it to another session. Without this, a user asked
 to sign in clicked "Log in" and nothing happened: the guard measured their form POST
 against the agent's grants, which held no `SUBMIT`.
+
+## Spaces: several sessions, one browser (`LYRA_BROWSER_SPACES`)
+
+By default one MCP session drives the browser at a time and the rest get
+`session_conflict` (see Permissions). With `LYRA_BROWSER_SPACES=1`, one server serves
+several sessions at once — several agents connected to the same `lyra-browser --http`,
+say — and each gets a **space** of its own in the one logged-in browser, made on its
+first call. Off by default: it is opt-in while real use measures it.
+
+| | per space | shared |
+|---|---|---|
+| Tabs | its own tabs and their popups; headful, its own window | — |
+| Grants | what its session was approved for | — |
+| Navigation judging | by the space that owns the tab a request came from | — |
+| Refusals (`blocked_by_policy`), captures (`screenshot(name=...)`) | its own | — |
+| Hand-off (`ask_user_to_do`, `request_takeover`, `resume_after_takeover`) | stands down that space's tools and waves through that space's tabs only | — |
+| Downloads | paid for by the owner of the tab they arrived on | the download dir |
+| Cookies, local storage, the profile, the screen | — | one browser, one profile |
+
+- **How requests are attributed.** Spaces always use the `cdp` guard (on every driver):
+  the sidecar names the tab each document request came from, a popup takes its opener's
+  space the moment it attaches (`rel="noopener"` too — Chrome still reports the opener)
+  and an out-of-process iframe its page's. Playwright's route hands the guard no frame for
+  a popup's first request, so `route` cannot do this. A request no space owns — a tab the
+  user opened, one opened from outside the browser, a service worker — is judged against
+  nobody's grants, and refused: no operator list, autonomous channel or user's turn
+  stands in for an owner.
+- **Tabs.** `tabs` lists only the caller's tabs, numbered as in the whole browser;
+  another session's tab, or the user's, answers `not_your_tab`. Every tool acts on the
+  caller's current tab.
+- **Ending.** `close_browser` closes the caller's tabs and drops its grants; a space idle
+  past `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` is let go the same way on another session's
+  next call. The browser itself closes only when nobody else has a tab.
+- **Not yet per space**: the console and network log (`console_messages`,
+  `network_requests`, `network_request`, `export_har`) spans every tab, so with spaces
+  on those answer `unavailable_with_spaces`. Native dialogs are answered by one listener
+  for the whole browser.
+- The audit trail tags each navigation verdict with `space` (a label such as `s-1a2b3c4d`,
+  never the session id) and records `unattributed` for a request no space owns.
+
+Measured 2026-12-02 by `scripts/verify_spaces_e2e.py` (two real streamable-HTTP MCP
+clients on one server; Chrome 157.0.8103.38; `native` and Playwright 1.65.2 drivers):
+32 checks headless and 40 headful (under xvfb), all passing on both drivers. Among them:
+A's approval for a site does not carry B there, and a link B clicks to it on B's own
+page is refused by the guard while the same link clicked by A goes through; B's refusal
+during A's in-flight navigation leaves A's `ok`; A's popup is A's and invisible to B; the
+user's tab is `not_your_tab` to both; A's hand-off lets the user's navigation in A's
+window through and nothing of B's; A's takeover stands down A's tools, not B's; the
+spaces have separate windows headful; and with spaces off the second session still gets
+`session_conflict`.
 
 ## Guard backends
 
@@ -1459,6 +1513,7 @@ throwaway keyring.
 | `LYRA_BROWSER_DENIED_ORIGINS` | — | Sites refused whatever else says yes: the trusted lists, a live grant and the `autonomous` channel all step aside. Same entry forms. |
 | `LYRA_BROWSER_CONSENT_TIMEOUT` | `300` | Seconds a prompt waits for an answer before it counts as a denial (`timed out waiting for the user`). The tool call is held that long, so for an unattended Hermes gateway set it lower — e.g. `60`. |
 | `LYRA_BROWSER_RELEASE_GRACE` | `2` | Seconds before a finished action's unused single-use scope is reclaimed. |
+| `LYRA_BROWSER_SPACES` | off | On: serve several MCP sessions at once, each in its own space (tabs, grants, hand-off, window) of the one browser; takes the `cdp` guard. See Spaces. |
 | `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` | `900` | Seconds a session may hold the browser without using it. Handing it on closes the window. |
 | `LYRA_BROWSER_CAPTURE_DIR` | — | Where `screenshot`/`read_image` write PNGs. Default: hermes `$HERMES_HOME/cache/browser` (where Hermes' vision may read), else `<data_dir>/captures`. |
 | `LYRA_BROWSER_CAPTURE_KEEP` | `200` | Captures kept on disk; oldest are deleted first. `0` keeps all. |

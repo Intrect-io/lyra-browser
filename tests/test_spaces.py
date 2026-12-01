@@ -320,3 +320,15 @@ def test_the_users_turn_waves_through_only_its_own_spaces_tabs(tmp_path, page):
     assert ctx.guard.decide(_Paused("T-b")) is False, "b's tab is still judged by b's grants"
     rows = [json.loads(x) for x in ctx.config.audit_path.read_text().splitlines()]
     assert [r["status"] for r in rows if r["tool"] == "navigation"] == ["user_driven", "denied"]
+
+
+def test_server_instructions_mention_spaces_only_with_them_and_stay_under_4096():
+    from lyra_browser.server import instructions_for
+
+    for spaces in (False, True):
+        for client in ("generic", "hermes", "remote", "claude-code"):
+            for headless in (True, False):
+                text = instructions_for(Config(client=client, spaces=spaces, headless=headless))
+                assert ("spaces" in text) is spaces, (client, headless)
+                assert ("session_conflict" in text) is not spaces
+                assert len(text) < 4096, (spaces, client, headless, len(text))

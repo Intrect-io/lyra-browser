@@ -40,6 +40,10 @@ plain fetching is cheaper.
 - `session_conflict`: another Claude Code session, or another MCP client on
   this machine, holds the browser. Say so; it is handed on when that session
   closes it or has been idle for a while (15 minutes by default).
+- `not_your_tab`: the server runs with spaces (`LYRA_BROWSER_SPACES=1`), so
+  other sessions share this browser, each in a space of its own; that tab is
+  another session's or the user's. Use your own tabs (`tabs` lists only
+  those). Cookies and logins are shared; approvals and hand-offs are not.
 - `open_browser` reporting `profile: "instance"`: a second server is already
   on the shared profile, so this one got a private, empty profile without the
   user's logins. Tell the user before doing anything that needs a login.

@@ -19,7 +19,12 @@ With ``LYRA_BROWSER_SPACES=1`` (spaces take the cdp guard on every driver):
 - an idle space is let go on the next call of another, its tabs closed, the other untouched;
 - ``close_browser`` from A closes A's tabs and leaves B working.
 
-And with spaces off, the second session still gets ``session_conflict``.
+Headful (``--headful-only``, under xvfb), also: each space works in a window of its own; A
+handing the browser to the user (``ask_user_to_do``) lets the user's navigation in A's
+window through and nothing of B's; A's ``request_takeover`` stands A's tools down and not
+B's, and ``resume_after_takeover`` gives A its tools back.
+
+And with spaces off (headless run), the second session still gets ``session_conflict``.
 
     .venv/bin/python scripts/verify_spaces_e2e.py --headless-only
     LYRA_BROWSER_DRIVER=playwright .venv/bin/python scripts/verify_spaces_e2e.py --headless-only
@@ -93,7 +98,7 @@ def _serve() -> tuple[ThreadingHTTPServer, str]:
     return server, f"http://127.0.0.1:{server.server_address[1]}/"
 
 
-async def _start_server(data_dir: Path, *, spaces: bool):
+async def _start_server(data_dir: Path, *, spaces: bool, headless: bool = True):
     """The lyra server in this process, over streamable HTTP on a loopback port."""
     from fastmcp import FastMCP
 
@@ -109,7 +114,7 @@ async def _start_server(data_dir: Path, *, spaces: bool):
         extra["driver"] = os.environ["LYRA_BROWSER_DRIVER"]
     cfg = Config(
         data_dir=data_dir,
-        headless=True,
+        headless=headless,
         spaces=spaces,
         consent_channel="legacy",
         owner_idle_timeout_s=IDLE_S,
@@ -155,14 +160,17 @@ def _clients(url: str):
     )
 
 
-async def _spaces_on(home: str, x: str) -> None:
+async def _spaces_on(home: str, x: str, *, headless: bool = True) -> None:
     tmp = tempfile.TemporaryDirectory(prefix="lyra-spaces-", ignore_cleanup_errors=True)
-    ctx, server, url = await _start_server(Path(tmp.name), spaces=True)
+    ctx, server, url = await _start_server(Path(tmp.name), spaces=True, headless=headless)
     expect(ctx.config.guard_backend == "cdp", "spaces take the cdp guard", ctx.config.guard_backend)
     a, b = _clients(url)
     try:
         async with a, b:
             await _both_open(a, b, home)
+            if not headless:
+                await _windows_apart(ctx)
+                await _handoff_per_space(ctx, a, b, home, x)
             await _grants_stay_apart(a, b, home, x)
             await _concurrent_calls(a, b, home, x)
             await _tabs_and_popups(ctx, a, b, home)
@@ -184,6 +192,67 @@ async def _both_open(a, b, home: str) -> None:
     for name, client in (("A", a), ("B", b)):
         went = await _call(client, "navigate", url=home, confirm=True)
         expect(went.get("status") == "ok", f"{name} reaches the home site", went)
+
+
+async def _window_of(page) -> int:
+    session = await page.context.new_cdp_session(page)
+    try:
+        info = await session.send("Target.getTargetInfo")
+        found = await session.send(
+            "Browser.getWindowForTarget", {"targetId": info["targetInfo"]["targetId"]}
+        )
+        return int(found["windowId"])
+    finally:
+        await session.detach()
+
+
+async def _windows_apart(ctx) -> None:
+    first, second = ctx.spaces.all()[:2]
+    a_window, b_window = await _window_of(first.page), await _window_of(second.page)
+    expect(
+        a_window != b_window,
+        "headful: each space works in a window of its own",
+        (a_window, b_window),
+    )
+
+
+async def _handoff_per_space(ctx, a, b, home: str, x: str) -> None:
+    a_page = ctx.spaces.all()[0].page
+    asked = await _call(a, "ask_user_to_do", instruction="Sign in here, please.")
+    expect(asked.get("status") == "awaiting_user", "A hands the browser to the user", asked)
+    refused = await _call(b, "click", selector="#go-x")
+    expect(
+        refused.get("status") == "blocked_by_policy",
+        "A's hand-off waves nothing of B's through: B's link to X is still refused",
+        refused,
+    )
+    # The user, in A's window, goes where A has no approval for.
+    await a_page.evaluate(f"location.href = {json.dumps(x + 'landing')}")
+    for _ in range(100):
+        if a_page.url.endswith("/landing"):
+            break
+        await asyncio.sleep(0.1)
+    expect(
+        a_page.url.endswith("/landing"),
+        "the user's navigation in A's window goes through",
+        a_page.url,
+    )
+    rows = [json.loads(line) for line in ctx.config.audit_path.read_text().splitlines()]
+    expect(
+        any(r.get("status") == "user_driven" for r in rows),
+        "and the trail says the user drove it",
+    )
+
+    taken = await _call(a, "request_takeover", reason="captcha")
+    expect(taken.get("status") == "takeover_active", "A hands over control", taken)
+    stood_down = await _call(a, "click", selector="h1")
+    expect(stood_down.get("status") == "takeover_active", "A's tools stand down", stood_down)
+    working = await _call(b, "navigate", url=home, confirm=True)
+    expect(working.get("status") == "ok", "B's do not", working)
+    back = await _call(a, "resume_after_takeover", reason="the user is done")
+    expect(back.get("status") == "ok", "A resumes", back)
+    again = await _call(a, "navigate", url=home, confirm=True)
+    expect(again.get("status") == "ok", "and drives its window again", again)
 
 
 async def _grants_stay_apart(a, b, home: str, x: str) -> None:
@@ -333,16 +402,18 @@ async def _spaces_off(home: str) -> None:
 
 
 async def async_main(headless_only: bool, headful_only: bool) -> None:
-    if headful_only:
-        print("headful spaces are S3's gate; nothing to run here")
-        return
     home_srv, home = _serve()
     x_srv, x = _serve()
     Handler.host, Handler.x = home, x
     try:
-        print(f"\n[spaces] driver={os.environ.get('LYRA_BROWSER_DRIVER', 'auto')}")
-        await _spaces_on(home, x)
-        await _spaces_off(home)
+        driver = os.environ.get("LYRA_BROWSER_DRIVER", "auto")
+        if not headful_only:
+            print(f"\n[spaces headless] driver={driver}")
+            await _spaces_on(home, x)
+            await _spaces_off(home)
+        if not headless_only:
+            print(f"\n[spaces headful] driver={driver}")
+            await _spaces_on(home, x, headless=False)
     finally:
         for srv in (home_srv, x_srv):
             srv.shutdown()
