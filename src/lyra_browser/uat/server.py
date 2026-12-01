@@ -178,6 +178,14 @@ async def build_uat_server(
         }
 
     recorder.browser_info = browser_info
+
+    # run_steps runs its steps inside one MCP call: each goes through the recorder too,
+    # so it is budgeted, guarded (a card number in a typed step) and traced on its own.
+    async def step_hook(tool: str, args: dict, batch: dict, call) -> Any:
+        refusal, result = await recorder.around(tool, args, call, batch=batch)
+        return refusal if refusal is not None else result
+
+    ctx.step_hook = step_hook
     # Vision is the outer layer: it attaches the image after the recorder has
     # seen — and traced — the plain result.
     if spec.limits.vision == "on_demand":

@@ -7,11 +7,27 @@ acts inside a session sharing the user's logins.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
+from collections.abc import Iterator
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+# The run_steps batch the current call is a step of, if any: ``{"id", "index"}``.
+_BATCH: ContextVar[dict | None] = ContextVar("lyra_audit_batch", default=None)
+
+
+@contextlib.contextmanager
+def in_batch(batch_id: str, index: int) -> Iterator[None]:
+    """Mark every audit entry written inside as step ``index`` of batch ``batch_id``."""
+    token = _BATCH.set({"id": batch_id, "index": index})
+    try:
+        yield
+    finally:
+        _BATCH.reset(token)
 
 
 class AuditLog:
@@ -48,6 +64,8 @@ class AuditLog:
             entry["origin"] = origin
         if initiator is not None:
             entry["initiator"] = initiator
+        if (batch := _BATCH.get()) is not None:
+            entry["batch"] = dict(batch)
         line = json.dumps(entry, ensure_ascii=False)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,11 +88,23 @@ _SENSITIVE_KEYS = {"password", "secret", "token", "value", "post_data"}
 
 
 def _redact(args: dict[str, Any]) -> dict[str, Any]:
-    """Redact values that may carry credentials typed into form fields."""
+    """Redact values that may carry credentials typed into form fields.
+
+    At any depth: ``run_steps`` carries each step's own arguments in a list, and a value
+    typed in a step is as private as one typed in its own call.
+    """
     out: dict[str, Any] = {}
     for key, val in args.items():
         if key.lower() in _SENSITIVE_KEYS and isinstance(val, str):
             out[key] = f"<redacted:{len(val)} chars>"
         else:
-            out[key] = val
+            out[key] = _redact_nested(val)
     return out
+
+
+def _redact_nested(val: Any) -> Any:
+    if isinstance(val, dict):
+        return _redact(val)
+    if isinstance(val, list | tuple):
+        return [_redact_nested(item) for item in val]
+    return val

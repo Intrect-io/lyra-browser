@@ -19,6 +19,7 @@ from . import (
     layout,
     navigation,
     reading,
+    steps,
     tabs,
     waiting,
 )
@@ -36,3 +37,5 @@ def register_all(mcp: FastMCP, ctx: ServerContext) -> None:
     downloads.register(mcp, ctx)
     collaboration.register(mcp, ctx)
     devtools.register(mcp, ctx)
+    # Last: run_steps reaches the others through the server's own tool list.
+    steps.register(mcp, ctx)

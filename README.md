@@ -58,7 +58,7 @@ agent loop ──(MCP: stdio/http)──> lyra-browser server ──> Playwright
 | Navigation | `open_browser`, `navigate`, `go_back`, `reload_page`, `close_browser` |
 | Tabs | `tabs` |
 | Waiting | `wait_for` |
-| Interaction | `click`, `type_text`, `press_key`, `hover`, `scroll`, `handle_dialog` |
+| Interaction | `click`, `type_text`, `press_key`, `hover`, `scroll`, `handle_dialog`, `run_steps` |
 | Downloads | `list_downloads` |
 | Forms | `read_form`, `select_option`, `set_editor`, `upload_file`, `read_draft`, `save_draft`, `publish` |
 | Reading | `get_url`, `read_page`, `screenshot`, `read_image`, `inspect_layout` |
@@ -232,6 +232,50 @@ they linger up to 40 ms after the driver returns, and only while nothing has sho
 navigation reaches the guard 1 to 8 ms after they return); a page timer that fires after
 that is only on the audit trail. Numbers in `scripts/verify_click_refusal_e2e.py`
 (`INFO` lines).
+
+### Several steps in one call: `run_steps`
+
+When the next few actions are already known — fill these fields, pick that option,
+press Next — `run_steps` does them in one call and reads the page once at the end:
+
+```json
+{"steps": [
+  {"tool": "type_text", "args": {"selector": "#email", "value": "a@b.c"}},
+  {"tool": "select_option", "args": {"selector": "#plan", "label": "Pro"}},
+  {"tool": "click", "args": {"selector": "text=Next"}},
+  {"tool": "wait_for", "args": {"text": "Step 2"}}],
+ "observe": "tree"}
+```
+
+It is a list of tool calls, not a script. A step may be `navigate`, `click`,
+`type_text`, `press_key`, `hover`, `scroll`, `select_option`, `wait_for`, `read_page`,
+`get_url` or `tabs` (list/switch), at most 20, each with the arguments that tool takes.
+Each step calls that very tool inside this one MCP request, so declared intent
+(`submits=true` in the step that sends), consent (asked during the call), the navigation
+guard, the audit trail and the envelopes are the tool's own: nothing is approved because
+it is in a batch. `publish`, `evaluate`, `upload_file`, drafts and the collaboration
+tools cannot be steps, and neither can `capture=true`.
+
+- The whole list is checked first. An unknown tool, a tool this session is not offered,
+  or an argument the tool does not take answers `error` with the step's `index`, and
+  nothing runs.
+- The batch stops at the first step whose reply is not `ok`. The reply's `status` is
+  that step's status (`needs_approval`, `blocked_by_policy`, `not_found` …, meaning what
+  they mean from that tool), `stopped` names it (`index`, `tool`, its `reply`) and
+  `completed` says how many ran; the steps after it did not.
+- When every step ran, `observe` (`tree` default, `text`, `none`) reads the page once.
+  `steps` carries each step's own reply.
+- The audit trail has one `run_steps` row when the batch starts and one when it ends,
+  and every row a step writes carries `batch: {id, index}`. Under `lyra-uat`, each step
+  is budgeted, guarded (a card number typed in a step is refused) and traced as a call
+  of its own, with the same `batch`.
+
+Measured 2026-12-01 by `scripts/verify_steps_e2e.py` (loopback, Chrome 157.0.8103.38,
+headless, `native` and Playwright 1.65.2 drivers): a five-step fill whose last step is
+a declared, approved submission sends exactly that form; an undeclared submission in
+step 3 is answered `blocked_by_policy` with `stopped.index` 2 and the site never hears
+from steps 4 and 5 (route and cdp guards); a step needing an approval nobody gave stops
+the batch with its index; a disallowed tool refuses the batch before step 1 runs.
 
 ### Waiting: `wait_for`
 

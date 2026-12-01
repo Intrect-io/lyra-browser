@@ -125,6 +125,7 @@ Addressing elements:
 
 Etiquette:
 - Read before acting (read_page / get_url / screenshot).
+- Several known actions in a row: one run_steps call.
 {seeing}
   read_page is cheaper: take a picture only for what text cannot carry
   (layout, charts, images, CAPTCHAs to hand off).
