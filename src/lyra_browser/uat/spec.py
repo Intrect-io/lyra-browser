@@ -244,6 +244,7 @@ DEFAULT_TOOLS: tuple[str, ...] = (
     "handle_dialog",
     "tabs",
     "list_downloads",
+    "run_steps",
 )
 """Browser tools a persona gets by default. ``upload_file`` joins when the
 persona has ``uploads_allowed_dir``. The rest — open/close (the runner's),

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .approval import CollaborationState
 from .audit import AuditLog
@@ -20,6 +21,9 @@ from .session import BrowserClosed, BrowserSession, BrowserUnavailable, GuardLos
 
 if TYPE_CHECKING:
     from playwright.async_api import Page
+
+# (tool name, arguments, {"id", "index"}, run it) -> the step's reply. See ServerContext.
+StepHook = Callable[[str, dict, dict, Callable[[], Awaitable[Any]]], Awaitable[Any]]
 
 
 @dataclass(slots=True)
@@ -45,6 +49,13 @@ class ServerContext:
     """The console and network log every tab feeds. See devtools.py."""
     snapshots: Snapshots | None = None
     """Named captures for screenshot(compare_to=...). See compare.py."""
+    step_hook: StepHook | None = None
+    """Wraps each step ``run_steps`` runs, as a host's middleware wraps a tool call.
+
+    ``run_steps`` calls its steps' tools directly, inside its own MCP request, so a host
+    middleware (UAT: budget, trace, input guards) would see one call. A host that counts
+    or guards calls sets this; ``run_steps`` hands it each step's tool name, arguments,
+    ``{"id", "index"}`` and a callable that runs it, and returns what it returns."""
 
     def __post_init__(self) -> None:
         if self.perms is None:

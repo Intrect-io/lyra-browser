@@ -104,6 +104,8 @@ class TraceStep(Model):
     screenshot: str | None = None
     duration_ms: int = 0
     error: bool = False
+    # Set on a step run_steps ran: {"id", "index"}.
+    batch: dict[str, Any] | None = None
 
 
 class Finding(Model):
