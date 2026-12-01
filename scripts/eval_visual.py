@@ -18,9 +18,14 @@ Two modes:
 
 ``--suite v2`` picks the harder tasks of ``eval_visual_site_v2.py`` (tiny text, close bars,
 below the fold, hover-only labels, a subtle regression, overlap, low contrast, misalignment).
+``--suite flow`` picks the multi-step tasks of ``eval_flow_site.py`` (a wizard, search with a
+filter, rows edited one by one, settings over tabs, a form in an iframe, a cookie banner, a
+cart, a form that rejects a value): nothing there needs sight, and what it measures is how
+many tool calls (``tool_calls``), seconds and tokens the work takes.
 
     python scripts/eval_visual.py --brain scripted --headless-only
     python scripts/eval_visual.py --brain scripted --suite v2 --headless-only
+    python scripts/eval_visual.py --brain scripted --suite flow --headless-only
     python scripts/eval_visual.py --brain claude-code --model sonnet --repeats 2 \
         --out docs/measurements/visual-eval/baseline.json
 """
@@ -31,7 +36,9 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -41,6 +48,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eval_flow_site import TASKS_FLOW  # noqa: E402
 from eval_visual_site import ALL_GOALS, SUITES, EvalSite, serve  # noqa: E402
 from eval_visual_site_v2 import BARS, TINY  # noqa: E402
 
@@ -70,6 +78,8 @@ async def _canvas_origin(page, selector: str) -> tuple[float, float]:
 
 
 async def _play(task: str, correct: bool, *, page, tools, sol: dict, base: str, token: str):
+    if task in TASKS_FLOW:
+        return await _play_flow(task, correct, tools=tools, sol=sol)
     click = tools["click"]
     type_text = tools["type_text"]
 
@@ -174,6 +184,100 @@ async def _play(task: str, correct: bool, *, page, tools, sol: dict, base: str, 
         raise KeyError(task)
 
 
+# The fewest actions a flow task can be done in: the suite's promise (>= 4 over >= 2 states).
+FLOW_MIN_ACTIONS = 4
+
+
+async def _ref(tools, pattern: str) -> str:
+    """The ``aria-ref=...`` of the first tree line matching ``pattern`` (regex)."""
+    tree = await tools["read_page"](mode="tree", max_chars=10**6)
+    for line in tree["text"].splitlines():
+        if re.search(pattern, line):
+            return line.split(" ", 1)[0]
+    raise AssertionError(f"no tree line matches {pattern!r}")
+
+
+async def _play_flow(task: str, correct: bool, *, tools, sol: dict) -> int:
+    """Play a flow task through the tools an agent has; returns how many actions it took."""
+    done = 0
+
+    async def act(tool: str, **kwargs) -> None:
+        nonlocal done
+        r = await tools[tool](**kwargs)
+        assert r.get("status") == "ok", (tool, kwargs, r)
+        done += 1
+
+    if task == "flow_wizard":
+        await act("type_text", selector="#name", value="Ada Lovelace")
+        await act("type_text", selector="#email", value="ada@example.com")
+        await act("click", selector="#next1")
+        await act("click", selector="#plan-Pro" if correct else "#plan-Team")
+        await act("select_option", selector="#billing", label="Yearly")
+        await act("click", selector="#next2")
+        await act("click", selector="#agree")
+        await act("click", selector="#finish")
+    elif task == "flow_search":
+        cat = "Kitchen" if correct else "Garden"
+        want = next(p for p in sol["products"] if p["name"] == "Blue Kettle" and p["cat"] == cat)
+        await act("type_text", selector="#q", value="Blue Kettle")
+        await act("select_option", selector="#cat", label=cat)
+        await act("click", selector="#search")
+        await act("click", selector=f'.add[data-id="{want["id"]}"]')
+    elif task == "flow_table":
+        for name in ("Grace", "Linus", "Ken") if correct else ("Grace", "Linus"):
+            await act("click", selector=f'.edit[data-name="{name}"]')
+            await act("select_option", selector=f'.role[data-name="{name}"]', label="Admin")
+            await act("click", selector=f'.save[data-name="{name}"]')
+        await act("click", selector="#publish")
+    elif task == "flow_settings":
+        await act("click", selector="#tab-general")
+        await act("select_option", selector="#lang", label="Deutsch")
+        await act("click", selector="#tab-notifications")
+        await act("click", selector="#digest")
+        await act("click", selector="#tab-privacy")
+        if correct:
+            await act("click", selector="#online")
+        await act("click", selector="#save")
+    elif task == "flow_iframe":
+        # Inside an iframe: refs from the tree reach it, as they would for an agent.
+        street = await _ref(tools, r'textbox "Street"')
+        await act("type_text", selector=street, value="12 Harbour Road")
+        await act("type_text", selector=await _ref(tools, r'textbox "City"'), value="Galway")
+        country = "Ireland" if correct else "Iceland"
+        await act("select_option", selector=await _ref(tools, r'combobox "Country"'), label=country)
+        await act("click", selector=await _ref(tools, r'button "Continue"'))
+        await act("click", selector=await _ref(tools, r'button "Confirm order"'))
+    elif task == "flow_cookie":
+        if correct:
+            await act("click", selector="#manage")
+            await act("click", selector="#c-analytics")
+            await act("click", selector="#c-marketing")
+            await act("click", selector="#save-prefs")
+        else:
+            await act("click", selector="#accept-all")
+        await act("type_text", selector="#email", value="news@example.com")
+        await act("click", selector="#t-Releases")
+        await act("click", selector="#subscribe")
+    elif task == "flow_cart":
+        await act("click", selector='.add[data-sku="desk-lamp"]')
+        await act("click", selector="#open-cart")
+        await act("type_text", selector='.qty[data-sku="desk-lamp"]', value="3" if correct else "2")
+        await act("click", selector="#checkout")
+    elif task == "flow_validation":
+        await act("type_text", selector="#name", value="Sam Rivera")
+        await act("type_text", selector="#phone", value="087 123 4567")
+        await act("click", selector="#tab-delivery")
+        slot = "Saturday 9:00-12:00" if correct else "Saturday 13:00-17:00"
+        await act("select_option", selector="#slot", label=slot)
+        await act("click", selector="#book")  # rejected: the phone has spaces
+        await act("click", selector="#tab-contact")
+        await act("type_text", selector="#phone", value="0871234567")
+        await act("click", selector="#book")
+    else:
+        raise KeyError(task)
+    return done
+
+
 async def scripted(headless: bool, suite: str = "v1") -> int:
     from verify_browser_e2e import build_tools
 
@@ -202,9 +306,15 @@ async def scripted(headless: bool, suite: str = "v1") -> int:
                 page, err = await acquire_page(ctx)
                 assert err is None, err
                 sol = _get(base, task, "solution", site.token)
-                await _play(
+                acted = await _play(
                     task, correct, page=page, tools=tools, sol=sol, base=base, token=site.token
                 )
+                if task in TASKS_FLOW and correct:
+                    expect(
+                        acted >= FLOW_MIN_ACTIONS,
+                        f"{task}: solving it takes >= {FLOW_MIN_ACTIONS} actions",
+                        acted,
+                    )
                 await asyncio.sleep(0.3)
                 result = _get(base, task, "result", site.token)
                 word = "accepts the right answer" if correct else "rejects a wrong one"
@@ -269,6 +379,25 @@ def tool_use(trace) -> tuple[dict[str, int], dict[str, int]]:
     return tools, seeing
 
 
+def _field(step, name: str):
+    return step.get(name) if isinstance(step, dict) else getattr(step, name, None)
+
+
+def tool_calls(trace) -> int:
+    """How many calls the model made in one episode's trace.
+
+    Calls the harness made itself (``system``) are not the model's. A ``run_steps`` call is
+    traced as one entry, the model's call; the steps it ran are traced after it with
+    ``batch: {id, index}`` and are not counted here (``steps`` and the UAT budget still
+    charge each of them).
+    """
+    return sum(
+        1
+        for step in trace
+        if _field(step, "tool") and not _field(step, "system") and not _field(step, "batch")
+    )
+
+
 def tool_use_summary(episodes: list[dict]) -> dict[str, int]:
     """How many episodes used each seeing option at least once."""
     return {
@@ -290,6 +419,18 @@ def _commit() -> str:
         ["git", "rev-parse", "--short=12", "HEAD"], cwd=REPO, capture_output=True, text=True
     )
     return out.stdout.strip() or "unknown"
+
+
+def _policy(suite: str) -> str:
+    """The UAT consent policy a suite runs under.
+
+    Nobody answers a consent prompt in an eval. The visual suites never send anything, so
+    ``closed`` (refuse what nobody approves) costs them nothing. In suite flow a model
+    reasonably declares ``submits=true`` for Add, Finish, Save or Checkout, and ``closed``
+    would refuse every one: the run would measure refusals, not work. ``autonomous``
+    approves a declared send on the trusted loopback site and still refuses ``publish``.
+    """
+    return "autonomous" if suite == "flow" else "closed"
 
 
 async def measure(args: argparse.Namespace) -> int:
@@ -316,7 +457,7 @@ async def measure(args: argparse.Namespace) -> int:
                         success_criteria=["The page has registered the requested action."],
                         step_budget=args.steps,
                     ),
-                    target=Target(trusted_origins=[base]),
+                    target=Target(trusted_origins=[base], policy=_policy(args.suite)),
                     brain=BrainSpec(
                         backend=args.brain,
                         model=args.model,
@@ -341,6 +482,12 @@ async def measure(args: argparse.Namespace) -> int:
                     "exit": report.outcome.status,
                 }
                 episode["tools"], episode["seeing"] = tool_use(report.trace)
+                episode["tool_calls"] = tool_calls(report.trace)
+                brain = report.brain
+                episode["input_tokens"] = brain.input_tokens
+                episode["cache_read_tokens"] = getattr(brain, "cache_read_tokens", 0)
+                episode["output_tokens"] = brain.output_tokens
+                episode["cost_usd"] = brain.cost_usd
                 if report.brain.error:
                     episode["error"] = report.brain.error[:200]
                 episodes.append(episode)
@@ -362,9 +509,12 @@ async def measure(args: argparse.Namespace) -> int:
         "step_budget": args.steps,
         "tasks": tasks,
         "suite": args.suite,
+        "policy": _policy(args.suite),
         "goals": {t: ALL_GOALS[t] for t in tasks},
         "episodes": episodes,
         "tool_use": tool_use_summary(episodes),
+        "median_tool_calls": statistics.median(e["tool_calls"] for e in episodes),
+        "median_seconds": statistics.median(e["seconds"] for e in episodes),
         "success_rate": round(rate, 4),
         "per_task": {
             t: sum(e["success"] for e in episodes if e["task"] == t)
