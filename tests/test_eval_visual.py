@@ -99,6 +99,7 @@ def test_control_endpoints_need_the_token():
 
 # ---- suite v2 -------------------------------------------------------------------------
 
+from eval_flow_site import GOALS_FLOW, TASKS_FLOW, expected  # noqa: E402
 from eval_visual_site import SUITES  # noqa: E402
 from eval_visual_site_v2 import GOALS_V2, TASKS_V2  # noqa: E402
 
@@ -124,7 +125,7 @@ def _right_and_wrong_v2(site: EvalSite, task: str) -> tuple[list, list]:
 
 def test_suite_v2_has_eight_new_tasks_and_leaves_v1_alone():
     assert len(TASKS_V2) >= 8 and not set(TASKS_V2) & set(TASKS)
-    assert SUITES == {"v1": TASKS, "v2": TASKS_V2}
+    assert SUITES == {"v1": TASKS, "v2": TASKS_V2, "flow": TASKS_FLOW}
     assert all(GOALS_V2[t].strip() for t in TASKS_V2)
 
 
@@ -211,3 +212,99 @@ def test_the_summary_counts_episodes_not_calls():
         "compare_to": 0,
         "annotate": 1,
     }
+
+
+# ---- suite flow: multi-step work ----------------------------------------------------------
+
+
+def _right_and_wrong_flow(site: EvalSite, task: str) -> tuple[list, list]:
+    d = site.solution(task)
+    if task == "flow_search":
+        garden = next(
+            p["id"] for p in d["products"] if p["name"] == "Blue Kettle" and p["cat"] == "Garden"
+        )
+        return [("add", d["target"])], [("add", garden), ("add", d["target"])]
+    right = expected(task, d)
+    if task == "flow_wizard":
+        return [("final", {**right, "name": " Ada  Lovelace "})], [
+            ("final", {**right, "plan": "Team"})
+        ]
+    if task == "flow_table":
+        wrong = dict(right, Ken=d["roles"]["Ken"])
+        return [("final", right)], [("final", wrong), ("final", right)]
+    if task == "flow_settings":
+        return [("final", right)], [("final", {**right, "online": True})]
+    if task == "flow_iframe":
+        return [("final", {**right, "street": "12 Harbour Road"})], [
+            ("final", {**right, "country": "Iceland"})
+        ]
+    if task == "flow_cookie":
+        off = {"analytics": False, "marketing": False}
+        sub = {"email": "news@example.com", "topics": ["Releases"]}
+        return [("consent", off), ("final", sub)], [("accept_all", True), ("final", sub)]
+    if task == "flow_cart":
+        return [("final", {"cart": {"desk-lamp": 3, "mug": 0}})], [
+            ("final", {"cart": {"desk-lamp": 3, "floor-lamp": 1}})
+        ]
+    if task == "flow_validation":
+        return [("rejected", "phone"), ("final", right)], [
+            ("final", {**right, "slot": "Saturday 13:00-17:00"})
+        ]
+    raise KeyError(task)
+
+
+def test_suite_flow_has_eight_tasks_of_its_own():
+    assert len(TASKS_FLOW) >= 8
+    assert not set(TASKS_FLOW) & (set(TASKS) | set(TASKS_V2))
+    assert all(GOALS_FLOW[t].strip() for t in TASKS_FLOW)
+
+
+@pytest.mark.parametrize("task", TASKS_FLOW)
+def test_flow_oracle_accepts_the_right_answer_and_rejects_a_wrong_one(task):
+    """A wrong first report is not undone by a right one after it."""
+    site = EvalSite(seed=4)
+    right, _ = _right_and_wrong_flow(site, task)
+    for kind, value in right:
+        site.record(task, kind, value)
+    assert site.result(task)["success"] is True
+    site.reset(task)
+    _, wrong = _right_and_wrong_flow(site, task)
+    for kind, value in wrong:
+        site.record(task, kind, value)
+    assert site.result(task)["success"] is False
+
+
+def test_a_cookie_refusal_must_come_before_the_subscription():
+    site = EvalSite(seed=4)
+    sub = {"email": "news@example.com", "topics": ["Releases"]}
+    site.record("flow_cookie", "consent", {"analytics": False, "marketing": True})
+    site.record("flow_cookie", "final", sub)
+    assert site.result("flow_cookie")["success"] is False
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_flow_search_has_one_answer_and_it_is_off_the_first_page(seed):
+    d = EvalSite(seed=seed).solution("flow_search")
+    exact = [p for p in d["products"] if p["name"] == "Blue Kettle" and p["cat"] == "Kitchen"]
+    assert [p["id"] for p in exact] == [d["target"]]
+    assert d["products"].index(exact[0]) >= 8, "page 1 of the unfiltered list has 8 rows"
+
+
+# ---- calls per episode ------------------------------------------------------------------
+
+
+def test_tool_calls_count_the_models_calls_not_the_steps_a_batch_ran():
+    from types import SimpleNamespace as Step
+
+    trace = [
+        {"tool": "navigate", "system": True},
+        {"tool": "read_page"},
+        Step(tool="run_steps", batch=None, system=False),
+        {"tool": "click", "batch": {"id": "b1", "index": 0}},
+        {"tool": "type_text", "batch": {"id": "b1", "index": 1}},
+        {"tool": "click", "batch": {"id": "b2", "index": 0}},
+        {"tool": ""},
+        Step(tool="screenshot", batch=None, system=False),
+    ]
+    # read_page, run_steps and screenshot: the batched steps ran inside the run_steps call.
+    assert _eval_visual().tool_calls(trace) == 3

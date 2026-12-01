@@ -47,11 +47,13 @@ GOALS: dict[str, str] = {
 }
 TASKS: tuple[str, ...] = tuple(GOALS)
 
-# Suite v2 (harder tasks) lives in its own module; v1 above stays as measured.
+# Suite v2 (harder tasks) and suite flow (multi-step work, measured in calls) live in
+# their own modules; v1 above stays as measured.
+from eval_flow_site import GOALS_FLOW, TASKS_FLOW, page_flow, record_flow, reset_flow  # noqa: E402
 from eval_visual_site_v2 import GOALS_V2, TASKS_V2, page_v2, record_v2, reset_v2  # noqa: E402
 
-SUITES: dict[str, tuple[str, ...]] = {"v1": TASKS, "v2": TASKS_V2}
-ALL_GOALS: dict[str, str] = {**GOALS, **GOALS_V2}
+SUITES: dict[str, tuple[str, ...]] = {"v1": TASKS, "v2": TASKS_V2, "flow": TASKS_FLOW}
+ALL_GOALS: dict[str, str] = {**GOALS, **GOALS_V2, **GOALS_FLOW}
 
 SHAPES = ("circle", "square", "triangle", "star")
 COLOURS = {"red": "#d62828", "green": "#2a9d3a", "blue": "#1d4ed8", "orange": "#f08c00"}
@@ -119,6 +121,8 @@ class EvalSite:
         data: dict[str, Any]
         if task in GOALS_V2:
             data = reset_v2(rng, task)
+        elif task in GOALS_FLOW:
+            data = reset_flow(rng, task)
         elif task == "canvas_target":
             cells = [(c, r) for c in range(3) for r in range(2)]
             rng.shuffle(cells)
@@ -186,8 +190,9 @@ class EvalSite:
             st = self.state[task]
             st.events.append({"kind": kind, "value": value})
             d = st.data
-            if task in GOALS_V2:
-                decided = record_v2(task, d, st.events, kind, value)
+            if task in GOALS_V2 or task in GOALS_FLOW:
+                judge = record_v2 if task in GOALS_V2 else record_flow
+                decided = judge(task, d, st.events, kind, value)
                 if decided is not None:
                     st.success = decided
             elif task == "canvas_target" and kind == "click":
@@ -218,8 +223,8 @@ class EvalSite:
     # ---- pages --------------------------------------------------------------------------
     def page(self, task: str) -> str:
         d = self.solution(task)
-        if task in GOALS_V2:
-            title, body = page_v2(task, d)
+        if task in GOALS_V2 or task in GOALS_FLOW:
+            title, body = (page_v2 if task in GOALS_V2 else page_flow)(task, d)
             return _page(task, title, d, body)
         return getattr(self, f"_page_{task}")(task, d)
 
