@@ -421,6 +421,18 @@ def _commit() -> str:
     return out.stdout.strip() or "unknown"
 
 
+def _policy(suite: str) -> str:
+    """The UAT consent policy a suite runs under.
+
+    Nobody answers a consent prompt in an eval. The visual suites never send anything, so
+    ``closed`` (refuse what nobody approves) costs them nothing. In suite flow a model
+    reasonably declares ``submits=true`` for Add, Finish, Save or Checkout, and ``closed``
+    would refuse every one: the run would measure refusals, not work. ``autonomous``
+    approves a declared send on the trusted loopback site and still refuses ``publish``.
+    """
+    return "autonomous" if suite == "flow" else "closed"
+
+
 async def measure(args: argparse.Namespace) -> int:
     from lyra_browser.uat.runner import run_spec
     from lyra_browser.uat.spec import BrainSpec, Limits, Persona, RunSpec, Target
@@ -445,7 +457,7 @@ async def measure(args: argparse.Namespace) -> int:
                         success_criteria=["The page has registered the requested action."],
                         step_budget=args.steps,
                     ),
-                    target=Target(trusted_origins=[base]),
+                    target=Target(trusted_origins=[base], policy=_policy(args.suite)),
                     brain=BrainSpec(
                         backend=args.brain,
                         model=args.model,
@@ -497,6 +509,7 @@ async def measure(args: argparse.Namespace) -> int:
         "step_budget": args.steps,
         "tasks": tasks,
         "suite": args.suite,
+        "policy": _policy(args.suite),
         "goals": {t: ALL_GOALS[t] for t in tasks},
         "episodes": episodes,
         "tool_use": tool_use_summary(episodes),
