@@ -133,6 +133,16 @@ README's Spaces section.
   not carry over.
 - **Measured** by `scripts/verify_shared_e2e.py` (three real stdio clients on a
   private socket dir and data dir) on both drivers. See the README for the numbers.
+- **Measured with Claude Code itself** by `scripts/verify_shared_claude_e2e.py`, on
+  2026-12-02 with Claude Code 2.1.334, model haiku and Chrome 157.0.8103.38. The
+  result is in `docs/measurements/plugin/shared-claude.json`.
+  - Setup: two concurrent `claude -p` sessions ran with this plugin installed and the
+    option on, set as a person sets it, inside a private `CLAUDE_CONFIG_DIR`:
+    `claude plugin configure ... --values-stdin`. Each session had its own
+    approving Elicitation hook.
+  - Each session reported the word on its own page, about 9 s each.
+  - One shared server and one Chrome served both, in two distinct spaces.
+  - Each session's two consent forms reached its own hook.
 
 Without the plugin, `LYRA_BROWSER_SPACES=1 lyra-browser --http` serves several HTTP
 clients the same way.
