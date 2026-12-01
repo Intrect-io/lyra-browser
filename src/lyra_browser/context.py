@@ -120,6 +120,12 @@ class ServerContext:
             )
             # The console and network log too: each space reads its own tabs' entries.
             self.devtools.owner_of = self.downloads.owner_of
+            # And native dialogs: a dialog is answered and reported by the space whose tab
+            # raised it; a call's armed answer and acting span are its space's.
+            dialogs = getattr(self.session, "dialogs", None)
+            if dialogs is not None:
+                dialogs.owner_of = self.downloads.owner_of
+                dialogs.caller = CALLER.get
         self.audit.space_tag = lambda: space.tag if (space := self.space()) else None
         # The session puts this on every tab it adopts.
         self.session.download_handler = self.downloads.on_download
@@ -207,6 +213,9 @@ async def _release_space(ctx: ServerContext, space: Space, *, close: bool) -> No
     """
     space.release()
     ctx.spaces.remove(space)
+    dialogs = getattr(ctx.session, "dialogs", None)
+    if dialogs is not None:
+        dialogs.forget(space.key)
     if not close:
         return
     mine = space.live_pages()
