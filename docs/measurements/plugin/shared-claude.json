@@ -1,0 +1,34 @@
+{
+  "date": "2026-12-01",
+  "lyra_commit": "b715ae279ef1",
+  "claude_version": "2.1.334 (Claude Code)",
+  "model": "haiku",
+  "chrome_version": "Google Chrome 157.0.8103.38",
+  "plugin_options": {
+    "shared": "true",
+    "approval": "elicit",
+    "headless": "true"
+  },
+  "servers": 1,
+  "chrome": 1,
+  "sessions": [
+    {
+      "task": "read the heading of /a",
+      "success": true,
+      "space": "s-9aaa3fee",
+      "elicitations": 2,
+      "seconds": 8.5,
+      "cost_usd": 0.00258319,
+      "reply": "WORD=a-0de7cf-lantern"
+    },
+    {
+      "task": "read the heading of /b",
+      "success": true,
+      "space": "s-dca46c37",
+      "elicitations": 2,
+      "seconds": 7.9,
+      "cost_usd": 0.00244897,
+      "reply": "WORD=b-21239e-lantern"
+    }
+  ]
+}
