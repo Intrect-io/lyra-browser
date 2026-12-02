@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from pathlib import Path
+from typing import Any
 
 from fastmcp import FastMCP
 
@@ -107,6 +108,9 @@ _FORM_JS = """({root, limit, whole}) => {
     } else if (el.type === 'checkbox' || el.type === 'radio') {
       out.checked = !!el.checked;
       out.value = el.value;
+    } else if (el.type === 'password') {
+      // Whether it is filled, never what: a password the user typed is not the model's.
+      out.filled = !!el.value;
     } else if (el.type !== 'hidden') {
       out.value = (el.value || '').slice(0, 120);
     }
@@ -282,6 +286,24 @@ _AFTER_SEND_JS = """() => {
   return out;
 }"""
 
+
+def _without_passwords(dump: Any) -> Any:
+    """Drop a password field's value from what a read returns, whatever the page script said.
+
+    The page scripts already leave it out; this holds even if one of them is changed, or a
+    page answers in their place: a field typed ``password`` keeps whether it is ``filled``.
+    """
+    if not isinstance(dump, dict) or not isinstance(dump.get("fields"), list):
+        return dump
+    fields = []
+    for field in dump["fields"]:
+        if isinstance(field, dict) and str(field.get("type", "")).lower() == "password":
+            filled = bool(field.get("filled") or field.get("value"))
+            field = {k: v for k, v in field.items() if k != "value"} | {"filled": filled}
+        fields.append(field)
+    return {**dump, "fields": fields}
+
+
 # What a form is about to publish, gathered in one pass. A reviewer needs all of
 # it: the labelled fields, each editor's real content (its own document), the
 # attachment slots, the submit control, and whether the item is a draft or live.
@@ -306,6 +328,14 @@ _DRAFT_JS = """({limit}) => {
   const fields = [];
   document.querySelectorAll('input,select,textarea').forEach((el) => {
     if (el.type === 'hidden' || el.type === 'file') return;
+    if (el.type === 'password') {
+      // Listed as filled, never read: a password the user typed is not the model's.
+      if (el.value) fields.push({name: el.name || '', label: labelFor(el).slice(0, 90),
+                                 type: 'password', filled: true,
+                                 usable: !el.disabled
+                                   && !!(el.offsetParent || el.getClientRects().length)});
+      return;
+    }
     if (el.type === 'checkbox' || el.type === 'radio') {
       if (!el.checked) return;
       fields.push({name: el.name || '', label: labelFor(el).slice(0, 90), value: el.value || '',
@@ -492,7 +522,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             **_main_world(page),
         )
         ctx.audit.record("read_form", {"root": root, "fields": data.get("fieldCount")})
-        return {"status": "ok", "url": page.url, **data}
+        return {"status": "ok", "url": page.url, **_without_passwords(data)}
 
     @mcp.tool
     @evidence.around(ctx)
@@ -767,7 +797,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             "read_draft",
             {"fields": dump.get("fieldCount"), "editors": len(dump.get("editors", []))},
         )
-        return {"status": "ok", "url": page.url, "title": await page.title(), **dump}
+        title = await page.title()
+        return {"status": "ok", "url": page.url, "title": title, **_without_passwords(dump)}
 
     @mcp.tool
     async def save_draft(submit: str = "", reason: str = "", confirm: bool = False) -> dict:

@@ -16,7 +16,7 @@ from ..context import (
 )
 from ..downloads import EVENT_WAIT_S
 from ..enforcement import refused_by_guard, refused_envelope, wait_unless_refused
-from ..origin import parse_origin
+from ..origin import loggable_url, parse_origin
 from ..permission import Capability
 from ..profile_import import read_sidecar
 from ..profile_onboard import offer_first_run, sync_on_open
@@ -279,6 +279,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return err
         target = parse_origin(url)
         current = parse_origin(page.url)
+        # The trail keeps where, not what the URL carried: a reset token, user:pass@.
+        logged = loggable_url(url)
         audit_kw = {"origin": target.describe(), "initiator": current.describe()}
         try:
             ctx.collab.assert_agent_may_act()
@@ -296,7 +298,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             subject=url,
         )
         if denied:
-            ctx.audit.record("navigate", {"url": url}, status="needs_approval", **audit_kw)
+            ctx.audit.record("navigate", {"url": logged}, status="needs_approval", **audit_kw)
             return denied
         async with released(ctx, bought):
             refused_before = ctx.guard.refusals if ctx.guard else 0
@@ -314,7 +316,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                     if not (turned_away and refused_by_guard(exc)):
                         if _download_started(exc):
                             ctx.audit.record(
-                                "navigate", {"url": url}, status="download_started", **audit_kw
+                                "navigate", {"url": logged}, status="download_started", **audit_kw
                             )
                             return await _download_result(watch, page, url)
                         if timed_out(exc):
@@ -323,7 +325,9 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                                 ctx, result, tool="navigate", timeout_ms=budget, asked=url
                             ):
                                 result["hint"] = _ARRIVED_HINT.format(wait=wait_until, ms=budget)
-                            ctx.audit.record("navigate", {"url": url}, status="timeout", **audit_kw)
+                            ctx.audit.record(
+                                "navigate", {"url": logged}, status="timeout", **audit_kw
+                            )
                             return result
                         # Not ours: a site that went away, a real error.
                         raise
@@ -334,7 +338,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             if hop := await _refused_redirect(ctx, refused_before):
                 ctx.audit.record("navigate", status="blocked_by_policy")
                 return refused_envelope(page.url, redirected_to=hop)
-            ctx.audit.record("navigate", {"url": url}, **audit_kw)
+            ctx.audit.record("navigate", {"url": logged}, **audit_kw)
             result = {
                 "status": "ok",
                 "url": page.url,

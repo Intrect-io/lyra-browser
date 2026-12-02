@@ -30,6 +30,7 @@ FORM = """<!doctype html><title>forms</title><h1>Forms E2E</h1>
   </select>
   <input id="hidden-later" name="later" style="display:none">
   <textarea id="body" name="body"></textarea>
+  <label>Password <input id="pw" name="pw" type="password"></label>
   <iframe id="ed" srcdoc="<body contenteditable=true></body>"></iframe>
   <label><input type="radio" name="is_draft" value="1" checked> draft</label>
   <label><input type="radio" name="is_draft" value="0"> live</label>
@@ -132,6 +133,22 @@ async def run_mode(base: str, *, headless: bool) -> None:
 
         draft = await tools["read_draft"]()
         expect(draft.get("status") == "ok", "read_draft succeeds", draft)
+
+        # A password the user typed is listed as filled, never read back (audit A08).
+        typed = await tools["type_text"](selector="#pw", value="PW-SECRET-e2e")
+        expect(typed.get("status") == "ok", "a password field takes typing", typed)
+        form_again = await tools["read_form"]()
+        draft_again = await tools["read_draft"]()
+        pw_field = {f.get("name"): f for f in form_again.get("fields", [])}.get("pw", {})
+        expect(
+            pw_field.get("filled") is True and "value" not in pw_field,
+            "read_form says the password is filled, not what it is",
+            pw_field,
+        )
+        expect(
+            "PW-SECRET-e2e" not in str(form_again) + str(draft_again),
+            "neither read_form nor read_draft returns the password",
+        )
 
         no_submit = await tools["save_draft"]()
         expect(no_submit.get("status") == "needs_submit", "save_draft needs a submit control")

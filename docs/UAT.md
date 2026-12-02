@@ -337,14 +337,17 @@ With `credentials` set the persona is offered `fill_credential(name, field, sele
 submit=false)`, where `field` is `username`, `password` or `totp` (the code of this
 moment, RFC 6238, computed when it is typed). The server types the value through
 `type_text`, so the same consent, enforcement and audit redaction apply, and only on the
-credential's own `origin`: anywhere else the answer is `wrong_origin` and nothing is
-typed. A secret that cannot be read is `credential_unavailable`, naming the variable or
+credential's own `origin`: the page's, and the document the field itself lives in, so a
+field in an iframe of another site (an ad, a widget) is `wrong_origin` too. Anywhere else
+the answer is `wrong_origin` and nothing is typed. A secret that cannot be read is `credential_unavailable`, naming the variable or
 file. The value is in no argument, result, trace row or report: the persona, the run
 file and the report hold the name and the field.
 
 Every password and TOTP seed of the spec is also held by a scrubber: a page that echoes
 it, a result that quotes it, or a POST body `network_capture` keeps is written (and shown
-to the model) with `<secret>` in its place, in its plain, URL-encoded and JSON forms.
+to the model) with `<secret>` in its place: plain; URL-encoded as Python, a browser's form
+post and `encodeURIComponent` each write it (either hex case); and JSON-escaped once or
+twice (a JSON login body kept inside a JSON line).
 Usernames and the six-digit codes are not scrubbed. Screenshots are pixels: a password
 field shows dots, a code field shows the code of that moment.
 

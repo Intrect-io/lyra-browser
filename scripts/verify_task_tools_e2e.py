@@ -69,8 +69,28 @@ bin.addEventListener('drop', e => { e.preventDefault(); document.title = 'droppe
 </script>"""
 
 READ = """<!doctype html><title>read me</title><ul><li>a</li><li>b</li><li>c</li></ul>
-<script>window.appState = {plan: 'Studio', price: 29};</script>
+<input id=name value=Ada><input id=pw type=password>
+<iframe id=child srcdoc="<p>child</p>"></iframe>
+<script>window.appState = {plan: 'Studio', price: 29};
+document.cookie = 'sess=COOKIE-SECRET-1'; localStorage.setItem('token', 'LS-SECRET-2');
+sessionStorage.setItem('s', 'SS-SECRET-3');</script>
 <a id=csv href="/files/prices.csv">prices</a>"""
+
+# Ways to name cookies, web storage and a password that no word list catches (the
+# pre-1.0 audit, A07/A08): each must be refused by the engine, not by spelling.
+SECRET_READS = (
+    'document["coo"+"kie"]',
+    "document.\\u0063ookie",
+    'Object.entries(window["local"+"Storage"])',
+    'window["local"+"Storage"]["token"]',
+    'self["session"+"Storage"].getItem("s")',
+    "document.querySelector('#pw').value",
+    "Object.getOwnPropertyDescriptor(frames[0].Document.prototype, 'coo' + 'kie')"
+    ".get.call(document)",
+    "Object.getOwnPropertyDescriptor(frames[0].HTMLInputElement.prototype, 'value')"
+    ".get.call(document.querySelector('#pw'))",
+    "(f => f(f, 15))((f, n) => n ? f(f, n - 1) : document['coo' + 'kie'])",
+)
 
 GEO = """<!doctype html><title>geo</title><p id=out>waiting</p>
 <script>
@@ -165,6 +185,25 @@ async def main() -> None:
             expect(json.loads(title["result"]) == "read me", "the title is unchanged", title)
             refused = await ev(expression="document.cookie")
             expect(refused["status"] == "refused_storage", "storage is left to `storage`")
+            await tools["type_text"](selector="#pw", value="PW-SECRET-4")
+            for read in SECRET_READS:
+                got = await ev(expression=read)
+                leaked = [
+                    s for s in ("SECRET-1", "SECRET-2", "SECRET-3", "SECRET-4") if s in str(got)
+                ]
+                expect(
+                    got["status"] in ("refused_side_effect", "refused_storage") and not leaked,
+                    f"no secret however spelt: {read[:40]}",
+                    got,
+                )
+            name = await ev(expression="document.querySelector('#name').value")
+            expect(
+                json.loads(name.get("result", "null")) == "Ada", "a text field still reads", name
+            )
+            cookie = await ev(expression="document.title + '|' + typeof window.appState")
+            expect(cookie["status"] == "ok", "and the page is itself again afterwards", cookie)
+            own = await tools["evaluate_readonly"](expression="window.appState.price")
+            expect(own.get("result") == "29", "a global still reads after the barrier", own)
 
             # -- read_download
             ctx.perms.grant("default", site, Capability.DOWNLOAD)

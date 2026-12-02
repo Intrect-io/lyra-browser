@@ -542,9 +542,17 @@ What a task needs beyond reading and clicking (`src/lyra_browser/tools/tasks.py`
 - `evaluate_readonly(expression)` — a JavaScript expression that only reads. Chrome
   evaluates it with `throwOnSideEffect`, so an assignment, a DOM change or a request is
   refused by the engine before it runs (`refused_side_effect`), not by a pattern match;
-  that is why it needs no approval, unlike `evaluate`. Expressions that name cookies or
-  web storage are refused (`refused_storage`): `storage` reads those and asks before it
-  reveals values.
+  that is why it needs no approval, unlike `evaluate`. Cookies, web storage and a
+  password field's value are refused too, however the expression spells them: for the
+  span of the call their getters (in the page and in every same-origin frame) are
+  wrapped so that reading one counts as a side effect, and Chrome refuses it
+  (`refused_side_effect`); the page is put back afterwards. An expression that names
+  them outright is answered `refused_storage` before anything runs. `storage` reads
+  storage and asks before it reveals values. Measured 2026-12-02 on Chrome stable:
+  computed names, `\u` escapes, a getter borrowed from a child frame and a deep call
+  stack are all refused, while page globals and a text field still read.
+  `read_form` and `read_draft` likewise list a password field as `filled`, never its
+  value.
 - `read_download(filename)` — the content of a file this session saved (text up to
   50000 characters, or size, SHA-256 and the first bytes of a binary). Nothing else on
   disk can be named.

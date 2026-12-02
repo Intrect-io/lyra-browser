@@ -46,8 +46,21 @@ async def test_drag_off_site_needs_approval_and_does_nothing(make_ctx, tools_of,
     assert not [c for c in page.calls if c[0] in ("mouse_down", "mouse_up")]
 
 
+def _evaluate_answer(reply: dict):
+    """Chrome's answers: a handle for the barrier (``_BARRIER_JS``), then ``reply``."""
+
+    def answer(params: dict) -> dict:
+        if params.get("throwOnSideEffect"):
+            return reply
+        return {"result": {"type": "object", "objectId": "barrier-1"}}
+
+    return answer
+
+
 async def test_evaluate_readonly_asks_the_engine_to_refuse_side_effects(make_ctx, tools_of, page):
-    page.context.cdp_answers["Runtime.evaluate"] = {"result": {"type": "number", "value": 3}}
+    page.context.cdp_answers["Runtime.evaluate"] = _evaluate_answer(
+        {"result": {"type": "number", "value": 3}}
+    )
     ev = (await tools_of(make_ctx()))["evaluate_readonly"]
 
     result = await ev(expression="document.querySelectorAll('li').length")
@@ -59,18 +72,20 @@ async def test_evaluate_readonly_asks_the_engine_to_refuse_side_effects(make_ctx
         "type": "number",
         "url": page.url,
     }
-    method, params = page.context.cdp_calls[-1]
-    assert method == "Runtime.evaluate" and params["throwOnSideEffect"] is True
+    evaluated = [p for m, p in page.context.cdp_calls if m == "Runtime.evaluate"]
+    assert evaluated[-1]["throwOnSideEffect"] is True
 
 
 async def test_evaluate_readonly_reports_a_refused_write(make_ctx, tools_of, page):
-    page.context.cdp_answers["Runtime.evaluate"] = {
-        "result": {"type": "object"},
-        "exceptionDetails": {
-            "text": "Uncaught",
-            "exception": {"description": "EvalError: Possible side-effect in debug-evaluate"},
-        },
-    }
+    page.context.cdp_answers["Runtime.evaluate"] = _evaluate_answer(
+        {
+            "result": {"type": "object"},
+            "exceptionDetails": {
+                "text": "Uncaught",
+                "exception": {"description": "EvalError: Possible side-effect in debug-evaluate"},
+            },
+        }
+    )
     ev = (await tools_of(make_ctx()))["evaluate_readonly"]
 
     result = await ev(expression="document.title = 'x'")

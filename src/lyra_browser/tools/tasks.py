@@ -47,10 +47,62 @@ _MAX_RESULT_CHARS = 12000
 _MAX_DOWNLOAD_CHARS = 50000
 _MAX_DELIVERABLE_BYTES = 1_000_000
 _DELIVERABLE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
-# What ``storage`` reads, and asks before it reveals: not through a side door.
+# What ``storage`` reads, and asks before it reveals: not through a side door. The words
+# are only the friendly early answer; ``_BARRIER_JS`` is what holds however it is spelt.
 _STORAGE_NAMES = re.compile(
     r"\b(cookie|cookieStore|localStorage|sessionStorage|indexedDB|caches)\b"
 )
+
+# Installed around each evaluation, then undone. The getters of everything ``storage``
+# guards (cookies, web storage, the async stores) and a password field's ``value`` are
+# wrapped so that reading them calls ``trap``, which writes state. Chrome's
+# throwOnSideEffect refuses any write, so the read is refused at the engine, however the
+# expression names it: computed names, escapes, a getter borrowed from a child frame's
+# realm (every same-origin frame is wrapped too) or a call stack of any depth. Page code
+# reading them meanwhile is unaffected: outside debug-evaluate a write is just a write.
+# Measured 2026-12-02 against Chrome stable: every such spelling refused, a page global
+# and a text field's value still read.
+_BARRIER_JS = r"""(() => {
+  const undo = [];
+  let reads = 0;
+  const trap = function () { reads++; };
+  const guard = (holder, name, when) => {
+    const d = Object.getOwnPropertyDescriptor(holder, name);
+    if (!d || !d.get) return;
+    const get = d.get;
+    const wrapped = when
+      ? {[name]: function () { if (when(this)) trap(); return get.call(this); }}[name]
+      : {[name]: function () { trap(); return get.call(this); }}[name];
+    Object.defineProperty(holder, name, {...d, get: wrapped});
+    undo.push(() => Object.defineProperty(holder, name, d));
+  };
+  const owner = (obj, name) => {
+    for (let o = obj; o; o = Object.getPrototypeOf(o)) {
+      if (Object.getOwnPropertyDescriptor(o, name)) return o;
+    }
+    return null;
+  };
+  const isPassword = (el) => !!el && el.type === 'password';
+  const realm = (w) => {
+    let doc;
+    try { doc = w.document; doc.nodeType; } catch (e) { return; }  // cross-origin
+    const cookie = owner(doc, 'cookie');
+    if (cookie) guard(cookie, 'cookie');
+    for (const n of ['localStorage', 'sessionStorage', 'indexedDB', 'caches', 'cookieStore']) {
+      const h = owner(w, n);
+      if (h) guard(h, n);
+    }
+    if (w.HTMLInputElement) guard(w.HTMLInputElement.prototype, 'value', isPassword);
+    for (let i = 0; i < w.length; i++) realm(w[i]);
+  };
+  try {
+    realm(window);
+  } catch (e) {
+    while (undo.length) undo.pop()();
+    throw e;
+  }
+  return {restore() { while (undo.length) undo.pop()(); }};
+})()"""
 
 
 def deliverables_dir(ctx: ServerContext) -> Path:
@@ -64,6 +116,52 @@ async def cdp_send(page: Any, method: str, params: dict | None = None) -> dict:
     try:
         return await session.send(method, params or {})
     finally:
+        with contextlib.suppress(Exception):
+            await session.detach()
+
+
+class _BarrierFailed(Exception):
+    """The guard around an evaluation could not be put in place."""
+
+
+async def _barred_evaluate(page: Any, expression: str) -> dict:
+    """``Runtime.evaluate`` with no side effects, inside ``_BARRIER_JS``, on one session.
+
+    One session for all three steps: the handle that undoes the barrier belongs to the
+    session that made it.
+    """
+    session = await page.context.new_cdp_session(page)
+    holder = ""
+    try:
+        try:
+            installed = await session.send(
+                "Runtime.evaluate", {"expression": _BARRIER_JS, "returnByValue": False}
+            )
+        except Exception as exc:  # noqa: BLE001 - whatever failed, nothing may run unguarded
+            raise _BarrierFailed(type(exc).__name__) from exc
+        if installed.get("exceptionDetails"):
+            raise _BarrierFailed("the page would not take it")
+        holder = (installed.get("result") or {}).get("objectId") or ""
+        if not holder:
+            raise _BarrierFailed("no handle to undo it with")
+        return await session.send(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "throwOnSideEffect": True,
+                "returnByValue": True,
+                "timeout": _EVAL_TIMEOUT_MS,
+            },
+        )
+    finally:
+        if holder:
+            with contextlib.suppress(Exception):
+                await session.send(
+                    "Runtime.callFunctionOn",
+                    {"objectId": holder, "functionDeclaration": "function () { this.restore(); }"},
+                )
+            with contextlib.suppress(Exception):
+                await session.send("Runtime.releaseObject", {"objectId": holder})
         with contextlib.suppress(Exception):
             await session.detach()
 
@@ -217,8 +315,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     async def evaluate_readonly(expression: str) -> dict:
         """Evaluate a read-only JavaScript expression in the current tab; returns its value
         as JSON, or the exception. Chrome refuses any side effect: `refused_side_effect`,
-        nothing ran. Asks no approval. Cookies and web storage go through `storage`: an
-        expression naming them is refused.
+        nothing ran. Asks no approval. Cookies, web storage and password fields are refused,
+        however spelt: storage goes through `storage`.
         """
         if not expression.strip():
             return {"status": "invalid_argument", "error": "expression is empty"}
@@ -232,16 +330,16 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return err
         origin = page_origin(page).describe()
         try:
-            reply = await cdp_send(
-                page,
-                "Runtime.evaluate",
-                {
-                    "expression": expression,
-                    "throwOnSideEffect": True,
-                    "returnByValue": True,
-                    "timeout": _EVAL_TIMEOUT_MS,
-                },
+            reply = await _barred_evaluate(page, expression)
+        except _BarrierFailed as exc:
+            # Fail closed: without the barrier an expression could read what it guards.
+            ctx.audit.record(
+                "evaluate_readonly", {"expression": expression}, status="error", origin=origin
             )
+            return {
+                "status": "error",
+                "error": f"could not guard the page's secrets, so nothing ran: {exc}"[:300],
+            }
         except Exception as exc:  # noqa: BLE001 - the tab went away, the session failed
             return {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
         details = reply.get("exceptionDetails")
@@ -254,7 +352,13 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             ctx.audit.record(
                 "evaluate_readonly", {"expression": expression}, status=status, origin=origin
             )
-            return {"status": status, "error": text[:2000], "url": loggable_url(page.url)}
+            out = {"status": status, "error": text[:2000], "url": loggable_url(page.url)}
+            if side_effect:
+                out["hint"] = (
+                    "Nothing ran. Writes are refused, and so are reads of cookies, web "
+                    "storage and password fields: use the storage tool for storage."
+                )
+            return out
         result = reply.get("result") or {}
         value = result.get("value", result.get("description"))
 
