@@ -219,8 +219,15 @@ async def test_export_har_is_redacted_and_bodies_are_gated(make_ctx, tools_of, p
 
     refused = await tools["export_har"](include_bodies=True)
     assert refused["status"] == "needs_approval"
+    # INSPECT on the page's origin (start.example) opens start.example's traffic only:
+    # api.example's body and query stay closed and are named (audit A10).
+    page_only = await tools["export_har"](include_bodies=True, confirm=True)
+    assert page_only["bodies"] == 0 and page_only["withheld"] == ["https://api.example"]
+    har = json.loads(Path(page_only["har_path"]).read_text(encoding="utf-8"))
+    assert "abc" not in json.dumps(har)
+    ctx.perms.grant("default", parse_origin("https://api.example/"), Capability.INSPECT)
     full = await tools["export_har"](include_bodies=True, confirm=True)
-    assert full["bodies"] == 1
+    assert full["bodies"] == 1 and "withheld" not in full
     har = json.loads(Path(full["har_path"]).read_text(encoding="utf-8"))
     assert har["log"]["entries"][0]["response"]["content"]["text"] == '{"ok": true}'
 

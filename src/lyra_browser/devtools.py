@@ -62,13 +62,34 @@ _SECRET_WORDS = re.compile(r"(token|secret|api-?key|session|csrf|xsrf|auth|passw
 _CONSOLE_LEVELS = ("debug", "log", "info", "warning", "error")
 
 
-def redact_headers(headers: dict[str, str] | None) -> dict[str, str]:
-    """Headers with credential values replaced: names stay, so "was it sent" is answered."""
+# Headers whose value is a URL: a redirect's target (an OAuth ``code=`` rides in it) and the
+# page a request came from (a reset token in that page's query). Redacted like any URL.
+_URL_HEADERS = frozenset({"location", "content-location", "referer", "referrer"})
+
+
+def redact_headers(headers: dict[str, str] | None, *, full_urls: bool = False) -> dict[str, str]:
+    """Headers with credential values replaced: names stay, so "was it sent" is answered.
+
+    A header that carries a URL keeps it without query values or userinfo, as every URL
+    shown without INSPECT does; ``full_urls`` (INSPECT held) keeps it whole. A ``refresh``
+    header's ``url=`` part likewise.
+    """
     out: dict[str, str] = {}
     for name, value in (headers or {}).items():
         key = str(name).lower()
         secret = key in _SECRET_HEADERS or _SECRET_WORDS.search(key) is not None
-        out[key] = REDACTED if secret else str(value)
+        text = str(value)
+        if secret:
+            out[key] = REDACTED
+        elif full_urls:
+            out[key] = text
+        elif key in _URL_HEADERS:
+            out[key] = loggable_url(text)
+        elif key == "refresh":
+            head, sep, url = text.partition("url=") if "url=" in text else text.partition("URL=")
+            out[key] = head + sep + loggable_url(url.strip()) if sep else text
+        else:
+            out[key] = text
     return out
 
 
@@ -494,13 +515,23 @@ class DevtoolsRecorder:
         failed_only: bool = False,
         limit: int = 100,
         viewer: Any = ALL,
+        full_url: Callable[[str], bool] | None = None,
     ) -> dict[str, Any]:
+        """``full_url(url)``: whether ``url_contains`` may look at this URL whole (INSPECT
+        held on its origin). Otherwise it matches the URL as the row shows it, without query
+        values: a filter that saw them would answer, one character a call, what the row
+        hides (audit A14)."""
         needle = url_contains.lower()
+
+        def searched(e: NetworkEntry) -> str:
+            if full_url is not None and full_url(e.url):
+                return e.url.lower()
+            return loggable_url(e.url).lower()
 
         def keep(e: NetworkEntry) -> bool:
             if e.seq <= since:
                 return False
-            if needle and needle not in e.url.lower():
+            if needle and needle not in searched(e):
                 return False
             if resource_type and e.resource_type != resource_type:
                 return False
