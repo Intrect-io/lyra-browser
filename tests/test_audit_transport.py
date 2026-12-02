@@ -258,3 +258,12 @@ def test_a20_install_writes_the_cookie_and_records_it(tmp_path):
     assert sidecar["xauthority"] == str(host.xauth_file) and host.xauth_file.exists()
     unit = (host.unit_dir / vnc_cli.XVFB_UNIT).read_text()
     assert f"-auth {host.xauth_file}" in unit
+
+
+def test_a20_x11vnc_starts_only_on_this_users_x_socket(tmp_path):
+    """Another user's X server on the same number (started while lyra's was down) must
+    never be handed the cookie: x11vnc waits for a socket this user owns (``-O``)."""
+    units = vnc_cli.render_units(
+        "Xvfb", "x11vnc", vnc_cli.Settings(), tmp_path / "p", tmp_path / "Xauthority"
+    )
+    assert "[ ! -O /tmp/.X11-unix/X98 ]" in units[vnc_cli.X11VNC_UNIT]

@@ -36,9 +36,12 @@ export class LyraBrowserContainer extends Container<Env> {
 
 const encoder = new TextEncoder();
 
-// Fail closed: with no token configured nobody is let in.
+// The container refuses a shorter LYRA_BROWSER_HTTP_TOKEN (lyra-browser --http).
+const MIN_TOKEN_CHARS = 16;
+
+// Fail closed: with no token configured, or one too short to be one, nobody is let in.
 function authorized(request: Request, token: string | undefined): boolean {
-  if (!token) return false;
+  if (!token || token.length < MIN_TOKEN_CHARS) return false;
   const header = request.headers.get("Authorization") ?? "";
   if (!header.startsWith("Bearer ")) return false;
   const given = encoder.encode(header.slice("Bearer ".length));

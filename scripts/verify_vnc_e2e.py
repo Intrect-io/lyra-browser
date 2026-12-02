@@ -229,6 +229,14 @@ def ipv6_listening(port: int) -> bool:
         return False
 
 
+def listeners_of(pid: int) -> set[str] | None:
+    """Every TCP address ``pid`` listens on (``ss -ltnp``), or None without ``ss``."""
+    if not shutil.which("ss"):
+        return None
+    out = subprocess.run(["ss", "-H", "-ltnp"], capture_output=True, text=True, check=False)
+    return {line.split()[3] for line in out.stdout.splitlines() if f"pid={pid}," in line}
+
+
 def x_client_connects(display: str, xauthority: Path) -> bool:
     env = {**os.environ, "DISPLAY": display, "XAUTHORITY": str(xauthority)}
     done = subprocess.run(["xdpyinfo"], env=env, capture_output=True, timeout=10, check=False)
@@ -281,10 +289,15 @@ async def run(checks: Checks, root: Path, driver: str | None) -> None:
         )
         procs.append(v)
         checks.check("x11vnc answers RFB on loopback", wait_for(lambda: rfb_banner(vnc_port), 15))
-        # A17: -listen covers IPv4 only; the IPv6 side must not be listening at all.
+        # A17: -listen covers IPv4 only. Every socket x11vnc listens on, on any port
+        # (libvncserver can keep its own IPv6 one), must be the address asked for.
+        heard = listeners_of(v.pid)
         checks.check(
-            "x11vnc does not listen on IPv6 (audit A17)",
-            not ipv6_listening(vnc_port),
+            "x11vnc listens only on the address asked for (audit A17)",
+            heard == {f"127.0.0.1:{vnc_port}"}
+            if heard is not None
+            else not ipv6_listening(vnc_port),
+            heard,
         )
         # A20: only a holder of the cookie reaches the display.
         if shutil.which("xdpyinfo"):

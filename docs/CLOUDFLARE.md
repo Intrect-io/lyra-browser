@@ -47,7 +47,7 @@ MCP client ──HTTPS + Bearer──> Worker ──> Durable Object ──> Con
 ```bash
 cd deploy/cloudflare
 npm ci
-npx wrangler secret put LYRA_MCP_TOKEN     # a long random string; clients send it as a Bearer token
+npx wrangler secret put LYRA_MCP_TOKEN     # a long random string (16+ chars); clients send it as a Bearer token
 npm run deploy
 ```
 
@@ -118,11 +118,14 @@ browser) and `AUDIT_STDERR=true`.
 
 ```bash
 docker build -t lyra-browser:cf .
-docker run --rm -d --name lyra-cf -p 127.0.0.1:8765:8765 --shm-size=64m lyra-browser:cf
-curl -fsS localhost:8765/healthz          # ok
-.venv/bin/python scripts/verify_remote_e2e.py
+export LYRA_MCP_TOKEN=dev-token-0123456789   # 16+ characters: the server refuses less
+docker run --rm -d --name lyra-cf -p 127.0.0.1:8765:8765 --shm-size=64m \
+  -e LYRA_BROWSER_HTTP_TOKEN="$LYRA_MCP_TOKEN" lyra-browser:cf
+curl -fsS localhost:8765/healthz          # ok (the one path without the token)
+.venv/bin/python scripts/verify_remote_e2e.py --token "$LYRA_MCP_TOKEN"
 docker stop lyra-cf
 ```
 
 `wrangler dev` runs the Worker and the container locally (needs Docker). Put
-`LYRA_MCP_TOKEN=dev-token` in `deploy/cloudflare/.dev.vars`.
+`LYRA_MCP_TOKEN=dev-token-0123456789` (16 characters or more: the container refuses a
+shorter token, and the Worker then lets nobody in) in `deploy/cloudflare/.dev.vars`.

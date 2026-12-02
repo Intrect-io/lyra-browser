@@ -1,7 +1,8 @@
 # lyra-browser for Cloudflare Containers (linux/amd64 only).
-# Chrome stable + the Python MCP server over Streamable HTTP. Auth lives in the
-# Worker in front (deploy/cloudflare); this image binds all interfaces and
-# must never be published directly.
+# Chrome stable + the Python MCP server over Streamable HTTP. The server requires
+# a bearer token (LYRA_BROWSER_HTTP_TOKEN; the Worker in deploy/cloudflare passes
+# its own), and the Worker authenticates callers in front of it. The image binds
+# all interfaces: never publish it without the Worker.
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1

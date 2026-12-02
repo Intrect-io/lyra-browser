@@ -1,7 +1,7 @@
 """Drive a deployed lyra-browser over Streamable HTTP, the way a remote model would.
 
-    # local container (docker run -p 8765:8765 lyra-browser:cf)
-    .venv/bin/python scripts/verify_remote_e2e.py
+    # local container (docker run -p 8765:8765 -e LYRA_BROWSER_HTTP_TOKEN=... lyra-browser:cf)
+    .venv/bin/python scripts/verify_remote_e2e.py --token "$LYRA_BROWSER_HTTP_TOKEN"
 
     # through the Worker: wrangler dev, or the deployed *.workers.dev URL
     .venv/bin/python scripts/verify_remote_e2e.py \

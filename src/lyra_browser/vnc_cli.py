@@ -223,9 +223,11 @@ def render_units(
     """
     number = display_number(settings.display)
     sock = X11_SOCKET_DIR / f"X{number}"
-    # "$$" is a literal "$" to systemd, which would otherwise expand "$i" itself.
+    # "$$" is a literal "$" to systemd, which would otherwise expand "$i" itself. The
+    # socket must also be this user's ("-O"): another user's X server on the same number
+    # (started while lyra's was down) must never be handed the cookie or the display.
     wait_for_socket = (
-        f"/bin/sh -c 'i=0; while [ ! -S {sock} ]; do i=$$((i+1)); "
+        f"/bin/sh -c 'i=0; while [ ! -S {sock} ] || [ ! -O {sock} ]; do i=$$((i+1)); "
         "[ $$i -gt 100 ] && exit 1; sleep 0.1; done'"
     )
     xvfb_unit = f"""\
