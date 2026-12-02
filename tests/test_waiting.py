@@ -106,7 +106,7 @@ class WaitPage(FakePage):
             await asyncio.sleep(60)
         return self.text
 
-    async def goto(self, url, wait_until=None):
+    async def goto(self, url, wait_until=None, timeout=None):
         await super().goto(url, wait_until)
         self.wait_untils.append(wait_until)
         return self.response
@@ -564,15 +564,16 @@ async def test_a_download_comes_back_as_a_result_and_saves_nothing(
         assert result["requested_url"] == url
     else:
         assert "requested_url" not in result
-    # The attempt and nothing else: no download listener, no save, no capture.
-    assert page.calls == [(name,)]
+    # The attempt and nothing else: no download listener, no save, no capture. (navigate
+    # listens for requests, to stop a navigation that never commits.)
+    assert [c for c in page.calls if c != ("on", "request")] == [(name,)]
     assert _audit(ctx)[-1]["status"] == "download_started"
 
 
 async def test_only_a_download_is_swallowed_other_navigation_errors_still_raise(
     make_ctx, tools_of, page
 ):
-    async def unreachable(url, wait_until=None):
+    async def unreachable(url, wait_until=None, timeout=None):
         raise RuntimeError("Page.goto: net::ERR_NAME_NOT_RESOLVED at https://nowhere.invalid/")
 
     page.goto = unreachable

@@ -291,6 +291,7 @@ DEFAULT_TOOLS: tuple[str, ...] = (
     "handle_dialog",
     "tabs",
     "list_downloads",
+    "run_steps",
 )
 """Browser tools a persona gets by default. ``upload_file`` joins when the
 persona has ``uploads_allowed_dir``. The rest — open/close (the runner's),
@@ -320,6 +321,9 @@ class RunSpec(Strict):
     headless: bool = True
     guard_backend: Literal["route", "cdp"] = "route"
     driver: Literal["auto", "playwright", "patchright"] = "auto"
+    # How run_steps lists the steps before the last (config.steps_reply); "full" is
+    # the reply before 2026-12, kept for measuring one against the other.
+    steps_reply: Literal["compact", "full"] = "compact"
     # What the persona writes its notes, findings and summary in. A harness runs
     # as its own user would (a Korean operator's Claude answers in Korean), so the
     # language of a report is a decision of the spec, never an inheritance.
@@ -389,7 +393,23 @@ class BatchSpec(Strict):
     headless: bool = True
     guard_backend: Literal["route", "cdp"] = "route"
     driver: Literal["auto", "playwright", "patchright"] = "auto"
+    # How run_steps lists the steps before the last (config.steps_reply); "full" is
+    # the reply before 2026-12, kept for measuring one against the other.
+    steps_reply: Literal["compact", "full"] = "compact"
     report_language: str = "English"
+    # Each attempt gets a profile of its own that is deleted when it ends: a copy of its
+    # ``data_dirs`` entry (the original is never written to) or an empty one. What one
+    # persona's run left in a profile (cookies, storage, a half-finished login) cannot
+    # reach the next attempt or another persona.
+    disposable_profiles: bool = False
+    # A persona whose child crashed (no report) or ended on a browser, brain or harness
+    # error is run again, up to this many more times, ``retry_delay_s`` apart. What the
+    # persona met on the site (a budget, the wall clock, no finish) is a result, not retried.
+    retries: int = Field(0, ge=0, le=5)
+    retry_delay_s: float = Field(5.0, ge=0, le=600)
+    # At least this many seconds between two child starts anywhere in the batch, retries
+    # included: a parallel group does not open N sessions on the target in the same second.
+    start_interval_s: float = Field(0.0, ge=0, le=3600)
 
     @field_validator("out_dir", mode="before")
     @classmethod

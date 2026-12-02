@@ -1,0 +1,753 @@
+{
+  "date": "2026-12-01",
+  "lyra_commit": "60269157212b",
+  "chrome_version": "Google Chrome 157.0.8103.38",
+  "brain": "claude-code",
+  "model": "haiku",
+  "model_reported": "haiku",
+  "repeats": 3,
+  "step_budget": 40,
+  "tasks": [
+    "flow_wizard",
+    "flow_search",
+    "flow_table",
+    "flow_settings",
+    "flow_iframe",
+    "flow_cookie",
+    "flow_cart",
+    "flow_validation"
+  ],
+  "suite": "flow",
+  "policy": "autonomous",
+  "goals": {
+    "flow_wizard": "Sign up through the three-step form: name Ada Lovelace, email ada@example.com; then the Pro plan billed yearly; then accept the terms and press Finish.",
+    "flow_search": "Find the product named exactly 'Blue Kettle' in the Kitchen category and press its Add button.",
+    "flow_table": "In the team table, make Grace, Linus and Ken Admins (Edit the row, choose the role Admin, Save) and leave everyone else as they are, then press 'Publish changes'.",
+    "flow_settings": "In the settings, set Language to Deutsch (General tab), turn on 'Weekly digest' (Notifications tab) and turn off 'Show online status' (Privacy tab), then press 'Save settings'.",
+    "flow_iframe": "In the shipping form, enter street '12 Harbour Road', city 'Galway' and country Ireland, press Continue, then press 'Confirm order' on the next screen.",
+    "flow_cookie": "Through the cookie banner's 'Manage' option, switch off analytics and marketing cookies and save; then subscribe news@example.com to the 'Releases' newsletter topic only.",
+    "flow_cart": "Add the Desk Lamp to the cart, open the cart, set its quantity to 3 and press Checkout.",
+    "flow_validation": "Book a delivery: on the Contact tab enter the name Sam Rivera and the phone 087 123 4567; on the Delivery tab choose the Saturday morning slot; then press Book. Fix anything the form rejects."
+  },
+  "episodes": [
+    {
+      "task": "flow_wizard",
+      "repeat": 0,
+      "success": true,
+      "steps": 22,
+      "seconds": 31.3,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 4,
+        "type_text": 2,
+        "click": 6,
+        "run_steps": 2,
+        "read_form": 2,
+        "screenshot": 3,
+        "select_option": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 1,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 14,
+      "input_tokens": 20,
+      "cache_read_tokens": 211223,
+      "output_tokens": 2187,
+      "cost_usd": 0.004780105
+    },
+    {
+      "task": "flow_search",
+      "repeat": 0,
+      "success": true,
+      "steps": 13,
+      "seconds": 17.8,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 4,
+        "read_form": 1,
+        "select_option": 1,
+        "type_text": 1,
+        "click": 2,
+        "run_steps": 1,
+        "screenshot": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 8,
+      "input_tokens": 16,
+      "cache_read_tokens": 153256,
+      "output_tokens": 1394,
+      "cost_usd": 0.003382535
+    },
+    {
+      "task": "flow_table",
+      "repeat": 0,
+      "success": true,
+      "steps": 23,
+      "seconds": 33.3,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 6,
+        "screenshot": 2,
+        "click": 8,
+        "read_form": 1,
+        "select_option": 4,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 22,
+      "input_tokens": 26,
+      "cache_read_tokens": 296397,
+      "output_tokens": 1997,
+      "cost_usd": 0.005887695
+    },
+    {
+      "task": "flow_settings",
+      "repeat": 0,
+      "success": true,
+      "steps": 22,
+      "seconds": 29.1,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 6,
+        "click": 8,
+        "screenshot": 1,
+        "read_form": 2,
+        "select_option": 1,
+        "run_steps": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 17,
+      "input_tokens": 22,
+      "cache_read_tokens": 230712,
+      "output_tokens": 2872,
+      "cost_usd": 0.005315945000000001
+    },
+    {
+      "task": "flow_iframe",
+      "repeat": 0,
+      "success": true,
+      "steps": 12,
+      "seconds": 19.5,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "type_text": 2,
+        "select_option": 1,
+        "run_steps": 1,
+        "click": 3,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 7,
+      "input_tokens": 16,
+      "cache_read_tokens": 151000,
+      "output_tokens": 1427,
+      "cost_usd": 0.003194725
+    },
+    {
+      "task": "flow_cookie",
+      "repeat": 0,
+      "success": true,
+      "steps": 22,
+      "seconds": 30.0,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 6,
+        "click": 7,
+        "screenshot": 3,
+        "type_text": 1,
+        "reload_page": 1,
+        "report_finding": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 21,
+      "input_tokens": 22,
+      "cache_read_tokens": 229897,
+      "output_tokens": 3080,
+      "cost_usd": 0.005441420000000001
+    },
+    {
+      "task": "flow_cart",
+      "repeat": 0,
+      "success": true,
+      "steps": 12,
+      "seconds": 19.2,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "click": 3,
+        "screenshot": 3,
+        "type_text": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 11,
+      "input_tokens": 16,
+      "cache_read_tokens": 156014,
+      "output_tokens": 1319,
+      "cost_usd": 0.003366115
+    },
+    {
+      "task": "flow_validation",
+      "repeat": 0,
+      "success": true,
+      "steps": 23,
+      "seconds": 28.9,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 5,
+        "type_text": 3,
+        "click": 6,
+        "run_steps": 2,
+        "read_form": 2,
+        "screenshot": 1,
+        "select_option": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 14,
+      "input_tokens": 24,
+      "cache_read_tokens": 256501,
+      "output_tokens": 2448,
+      "cost_usd": 0.005363785
+    },
+    {
+      "task": "flow_wizard",
+      "repeat": 1,
+      "success": true,
+      "steps": 21,
+      "seconds": 22.8,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 5,
+        "type_text": 2,
+        "click": 5,
+        "run_steps": 2,
+        "read_form": 1,
+        "screenshot": 2,
+        "select_option": 1,
+        "note": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 13,
+      "input_tokens": 18,
+      "cache_read_tokens": 180142,
+      "output_tokens": 1834,
+      "cost_usd": 0.00392222
+    },
+    {
+      "task": "flow_search",
+      "repeat": 1,
+      "success": true,
+      "steps": 15,
+      "seconds": 20.4,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 4,
+        "read_form": 1,
+        "select_option": 1,
+        "click": 3,
+        "wait_for": 1,
+        "run_steps": 3,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 10,
+      "input_tokens": 20,
+      "cache_read_tokens": 194507,
+      "output_tokens": 1841,
+      "cost_usd": 0.00402107
+    },
+    {
+      "task": "flow_table",
+      "repeat": 1,
+      "success": true,
+      "steps": 22,
+      "seconds": 27.8,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 7,
+        "screenshot": 3,
+        "click": 7,
+        "select_option": 3,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 21,
+      "input_tokens": 24,
+      "cache_read_tokens": 253113,
+      "output_tokens": 1912,
+      "cost_usd": 0.004936905
+    },
+    {
+      "task": "flow_settings",
+      "repeat": 1,
+      "success": true,
+      "steps": 22,
+      "seconds": 33.7,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 4,
+        "click": 8,
+        "screenshot": 5,
+        "select_option": 1,
+        "report_finding": 1,
+        "finish": 2
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 21,
+      "input_tokens": 26,
+      "cache_read_tokens": 301233,
+      "output_tokens": 3184,
+      "cost_usd": 0.006662680000000001
+    },
+    {
+      "task": "flow_iframe",
+      "repeat": 1,
+      "success": true,
+      "steps": 12,
+      "seconds": 21.8,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "type_text": 2,
+        "select_option": 1,
+        "run_steps": 1,
+        "click": 3,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 7,
+      "input_tokens": 16,
+      "cache_read_tokens": 150965,
+      "output_tokens": 1317,
+      "cost_usd": 0.0030865
+    },
+    {
+      "task": "flow_cookie",
+      "repeat": 1,
+      "success": true,
+      "steps": 18,
+      "seconds": 32.1,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 5,
+        "click": 7,
+        "type_text": 1,
+        "reload_page": 1,
+        "report_finding": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 17,
+      "input_tokens": 22,
+      "cache_read_tokens": 235876,
+      "output_tokens": 3020,
+      "cost_usd": 0.00535696
+    },
+    {
+      "task": "flow_cart",
+      "repeat": 1,
+      "success": true,
+      "steps": 11,
+      "seconds": 20.6,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 4,
+        "click": 3,
+        "type_text": 1,
+        "note": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 10,
+      "input_tokens": 14,
+      "cache_read_tokens": 139802,
+      "output_tokens": 1641,
+      "cost_usd": 0.003552295
+    },
+    {
+      "task": "flow_validation",
+      "repeat": 1,
+      "success": true,
+      "steps": 24,
+      "seconds": 32.8,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 5,
+        "type_text": 3,
+        "click": 5,
+        "read_form": 2,
+        "select_option": 1,
+        "screenshot": 3,
+        "wait_for": 2,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 23,
+      "input_tokens": 26,
+      "cache_read_tokens": 274299,
+      "output_tokens": 2817,
+      "cost_usd": 0.005802090000000001
+    },
+    {
+      "task": "flow_wizard",
+      "repeat": 2,
+      "success": true,
+      "steps": 23,
+      "seconds": 21.7,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 6,
+        "type_text": 2,
+        "click": 5,
+        "run_steps": 5,
+        "read_form": 1,
+        "screenshot": 1,
+        "select_option": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 1,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 9,
+      "input_tokens": 18,
+      "cache_read_tokens": 177514,
+      "output_tokens": 1543,
+      "cost_usd": 0.00355994
+    },
+    {
+      "task": "flow_search",
+      "repeat": 2,
+      "success": true,
+      "steps": 18,
+      "seconds": 22.0,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 5,
+        "read_form": 1,
+        "select_option": 1,
+        "click": 3,
+        "wait_for": 2,
+        "run_steps": 2,
+        "type_text": 1,
+        "screenshot": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 9,
+      "input_tokens": 18,
+      "cache_read_tokens": 176533,
+      "output_tokens": 2002,
+      "cost_usd": 0.004004880000000001
+    },
+    {
+      "task": "flow_table",
+      "repeat": 2,
+      "success": true,
+      "steps": 26,
+      "seconds": 28.3,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 8,
+        "screenshot": 2,
+        "click": 8,
+        "read_form": 3,
+        "select_option": 3,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 25,
+      "input_tokens": 28,
+      "cache_read_tokens": 309251,
+      "output_tokens": 2332,
+      "cost_usd": 0.005753184999999999
+    },
+    {
+      "task": "flow_settings",
+      "repeat": 2,
+      "success": true,
+      "steps": 27,
+      "seconds": 34.2,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 7,
+        "click": 8,
+        "read_form": 3,
+        "select_option": 1,
+        "screenshot": 2,
+        "reload_page": 1,
+        "report_finding": 2,
+        "note": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 26,
+      "input_tokens": 32,
+      "cache_read_tokens": 353681,
+      "output_tokens": 3487,
+      "cost_usd": 0.006955135
+    },
+    {
+      "task": "flow_iframe",
+      "repeat": 2,
+      "success": true,
+      "steps": 12,
+      "seconds": 16.6,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "type_text": 2,
+        "select_option": 1,
+        "run_steps": 1,
+        "click": 3,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 7,
+      "input_tokens": 16,
+      "cache_read_tokens": 151525,
+      "output_tokens": 1422,
+      "cost_usd": 0.0031627250000000003
+    },
+    {
+      "task": "flow_cookie",
+      "repeat": 2,
+      "success": true,
+      "steps": 22,
+      "seconds": 28.9,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 5,
+        "click": 7,
+        "screenshot": 2,
+        "run_steps": 2,
+        "read_form": 1,
+        "type_text": 1,
+        "reload_page": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 16,
+      "input_tokens": 20,
+      "cache_read_tokens": 203672,
+      "output_tokens": 2806,
+      "cost_usd": 0.004797345
+    },
+    {
+      "task": "flow_cart",
+      "repeat": 2,
+      "success": true,
+      "steps": 10,
+      "seconds": 21.2,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 2,
+        "screenshot": 1,
+        "click": 3,
+        "type_text": 1,
+        "note": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 9,
+      "input_tokens": 16,
+      "cache_read_tokens": 161289,
+      "output_tokens": 1611,
+      "cost_usd": 0.003758365
+    },
+    {
+      "task": "flow_validation",
+      "repeat": 2,
+      "success": true,
+      "steps": 21,
+      "seconds": 29.0,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "type_text": 3,
+        "click": 5,
+        "run_steps": 2,
+        "read_form": 2,
+        "screenshot": 1,
+        "select_option": 1,
+        "report_finding": 1,
+        "finish": 2
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 12,
+      "input_tokens": 22,
+      "cache_read_tokens": 232104,
+      "output_tokens": 2798,
+      "cost_usd": 0.005223615000000001
+    }
+  ],
+  "tool_use": {
+    "region": 0,
+    "name": 2,
+    "compare_to": 0,
+    "annotate": 5
+  },
+  "median_tool_calls": 13.5,
+  "median_seconds": 28.05,
+  "success_rate": 1.0,
+  "per_task": {
+    "flow_wizard": 1.0,
+    "flow_search": 1.0,
+    "flow_table": 1.0,
+    "flow_settings": 1.0,
+    "flow_iframe": 1.0,
+    "flow_cookie": 1.0,
+    "flow_cart": 1.0,
+    "flow_validation": 1.0
+  }
+}

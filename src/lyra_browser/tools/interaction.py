@@ -26,6 +26,7 @@ import asyncio
 
 from fastmcp import FastMCP
 
+from .. import cursor, evidence, marks
 from ..approval import TakeoverActive
 from ..context import ServerContext, acquire_page
 from ..downloads import KEYBOARD_SETTLE_SCALE
@@ -99,6 +100,20 @@ _DESCRIBE_JS = """(el) => {
 # (short) budget and gives the real answer.
 _DESCRIBE_BUDGET_S = 1.0
 _NAME_CHARS = 80
+
+# What a point lands on, described like a selector's target (a report, not a gate).
+_AT_POINT_JS = (
+    "([x, y]) => { const el = document.elementFromPoint(x, y);"
+    " return el ? (" + _DESCRIBE_JS + ")(el) : null; }"
+)
+
+
+async def _element_at(page, x: float, y: float) -> dict | None:
+    try:
+        return await asyncio.wait_for(page.evaluate(_AT_POINT_JS, [x, y]), _DESCRIBE_BUDGET_S)
+    except Exception:  # noqa: BLE001 — a report only
+        return None
+
 
 # Where the page is scrolled to, and how far it can go. ``at_bottom`` allows a
 # couple of pixels: fractional scroll positions on a scaled display otherwise
@@ -200,54 +215,142 @@ async def _settled_scroll(page) -> dict:
 
 
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
+    def _no_target() -> dict:
+        return {
+            "status": "error",
+            "reason": "Give a selector, or x and y (pixels of the latest screenshot).",
+        }
+
+    async def _pointer_at(
+        tool: str,
+        x: float | None,
+        y: float | None,
+        *,
+        reason: str,
+        submits: bool,
+        confirm: bool,
+        timeout_ms: int,
+        download: bool,
+    ) -> dict:
+        """click/hover at a point of the latest capture, behind the same gates."""
+        if x is None or y is None:
+            return {"status": "error", "reason": "x and y go together."}
+        page, err = await acquire_page(ctx)
+        if err:
+            return err
+        origin = page_origin(page)
+        try:
+            ctx.collab.assert_agent_may_act()
+        except TakeoverActive as exc:
+            return exc.envelope()
+        args = {"x": x, "y": y}
+        timeout = clamp_timeout(timeout_ms)
+        now = await marks.page_geometry(page)
+        cx, cy = marks.to_viewport(page, float(x), float(y), now)
+        if now is not None and not (0 <= cx < now[1] and 0 <= cy < now[2]):
+            ctx.audit.record(tool, args, status="outside_viewport", origin=origin.describe())
+            return {
+                "status": "outside_viewport",
+                "x": x,
+                "y": y,
+                "point_css": [round(cx, 1), round(cy, 1)],
+                "viewport": [now[1], now[2]],
+                "hint": "That point is not on screen now. Take a new screenshot (the page "
+                "may have scrolled) and use its pixels.",
+            }
+        clicking = tool == "click"
+        denied, bought = await require(
+            ctx,
+            tool,
+            target=origin,
+            capabilities=_scopes(submits and clicking, download and clicking),
+            initiator=origin,
+            reason=reason,
+            confirm=confirm,
+            subject=getattr(page, "url", ""),
+        )
+        if denied:
+            return denied
+        watch = ctx.downloads.watch(
+            bought, declared=download and clicking, start_budget_s=timeout / 1000
+        )
+        after = Aftermath(ctx, page)
+        async with guard_action(
+            ctx,
+            bought,
+            tool=tool,
+            selector=f"point({x},{y})",
+            page=page,
+            origin=origin,
+            args=args,
+            timeout_ms=timeout,
+        ) as done:
+            async with watch:
+                hit = await _element_at(page, cx, cy)
+                await cursor.travel(ctx, page, cx, cy)
+                if clicking:
+                    await page.mouse.click(cx, cy)
+                else:
+                    await page.mouse.move(cx, cy)
+                after.acted()
+                await watch.settle()
+            done.result = {
+                "status": "ok",
+                "url": page.url,
+                "point_css": [round(cx, 1), round(cy, 1)],
+            }
+            if hit:
+                done.result["clicked" if clicking else "hovered"] = hit
+            if clicking:
+                report_dialogs(ctx, done.result)
+            watch.apply(done.result)
+            status = await after.fold(
+                done.result,
+                caused_by=tool,
+                declare="submits=true" if clicking and not submits else "",
+            )
+            ctx.audit.record(tool, args, status=status, origin=origin.describe())
+        return done.result
+
     @mcp.tool
+    @evidence.around(ctx)
     async def click(
-        selector: str,
+        selector: str = "",
         reason: str = "",
         submits: bool = False,
         confirm: bool = False,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
         download: bool = False,
+        x: float | None = None,
+        y: float | None = None,
+        capture: bool = False,
     ) -> dict:
-        """Click the first element matching ``selector`` (CSS or Playwright text=).
+        """Click the first element matching `selector` (CSS, `text=`, or an `aria-ref=` from
+        read_page's tree), or the point `x`, `y` of the latest screenshot.
 
-        Set ``submits=true`` when the control sends a form or completes a
-        purchase — that asks for the permission it needs. If the page submits
-        anyway without you declaring it, the request is stopped, so declare it
-        when you mean it. ``reason`` is shown to the user when they are asked.
+        Declare `submits=true` when the click sends a form and `download=true` when it saves a
+        file: an undeclared send is stopped (`blocked_by_policy`; the tab did not move: ask for
+        the destination with navigate, `redirected_to` names it) and an undeclared download is
+        cancelled (`download_blocked`). `reason` is shown when the user is asked.
 
-        Fails fast instead of hanging. A selector that matches nothing answers
-        ``not_found``, and a match that cannot be used ``hidden`` or ``disabled``
-        — each after at most a few seconds' wait for a page that is still
-        building or enabling its controls, and before anyone is asked. Once
-        clicking, ``timeout_ms`` (default 10000, max 30000) bounds the wait, and
-        a failure answers ``timeout`` (the click may have landed — look at the
-        page before clicking again), ``element_not_actionable`` (covered,
-        detached) or ``page_closed``.
-
-        The reply says how many elements matched (``matches``; the first is
-        clicked) and what was hit (``clicked``: tag, role, name), so a wrong
-        pick is visible.
-
-        If the click makes the page navigate and the browser refuses it — no
-        approval covers the destination, or a form was sent without
-        ``submits=true`` — the reply is ``blocked_by_policy`` (with ``url``, where
-        the tab still stands, and ``redirected_to`` when the site redirected the
-        browser elsewhere) and the tab has not moved: ``navigate`` to the
-        destination to be asked for it. A click that opens a tab answers
-        ``new_tab: true`` and ``tab_count``; the new tab is the one every later
-        call reads and acts on (``tabs`` goes back).
-
-        Set ``download=true`` when the click is meant to save a file: that asks for
-        permission to write one, and the reply carries ``download`` (``filename``,
-        ``path``, ``bytes``, ``url_origin``) once it is saved. A click that starts a
-        download without it is cancelled and answered ``download_blocked`` — nothing
-        is saved, so repeat the click with ``download=true``. The permission pays for
-        one file and ends with the call.
-
-        A native dialog the page raised is answered at once and listed under
-        ``dialogs`` in the reply; ``handle_dialog`` chooses the answer beforehand.
+        Fails fast: `not_found`, `hidden`, `disabled`, then `timeout` (it may have landed: read
+        before clicking again), `element_not_actionable`, `page_closed`, `outside_viewport`.
+        Reply: `matches`, `clicked`, `visual_change`, and `new_tab`, `dialogs` or `download` when
+        they happened. `capture=true` adds the after-image.
         """
+        if x is not None or y is not None:
+            return await _pointer_at(
+                "click",
+                x,
+                y,
+                reason=reason,
+                submits=submits,
+                confirm=confirm,
+                timeout_ms=timeout_ms,
+                download=download,
+            )
+        if not selector:
+            return _no_target()
         page, err = await acquire_page(ctx)
         if err:
             return err
@@ -303,6 +406,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             # target is being read is this call's, not a stray that spends it.
             async with watch:
                 seen = await _read_target(everything, target)
+                await cursor.travel_to(ctx, page, target)
                 await target.click(timeout=timeout)
                 after.acted()
                 await watch.settle()
@@ -323,6 +427,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         return done.result
 
     @mcp.tool
+    @evidence.around(ctx)
     async def type_text(
         selector: str,
         value: str,
@@ -330,21 +435,15 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         reason: str = "",
         confirm: bool = False,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        capture: bool = False,
     ) -> dict:
-        """Fill ``selector`` with ``value``. The value is redacted from the audit log.
+        """Fill `selector` with `value` (kept out of the audit log). `submit=true` presses Enter
+        after it and declares that the form is sent; a page that sends on typing alone,
+        undeclared, is stopped (`blocked_by_policy`, the tab did not move).
 
-        Set ``submit=true`` to press Enter afterwards, which also asks for
-        permission to send the form. Note that some pages submit on typing alone;
-        that is stopped unless you declared it, and answered ``blocked_by_policy``
-        (the tab has not moved; ``navigate`` to the destination to be asked for it).
-
-        Fails fast like ``click``: ``not_found``, ``hidden`` or ``disabled``
-        before anyone is asked, then ``timeout``, ``element_not_actionable``
-        (read-only, not a text field, detached) or ``page_closed`` within
-        ``timeout_ms`` (default 10000, max 30000) for each step.
-
-        A native dialog the page raised is answered at once and listed under
-        ``dialogs`` in the reply.
+        Fails fast like click: `not_found`, `hidden`, `disabled`, `timeout`,
+        `element_not_actionable`, `page_closed`. Reply: `visual_change`, and `dialogs` when one
+        was raised. `capture=true` adds the after-image.
         """
         page, err = await acquire_page(ctx)
         if err:
@@ -393,6 +492,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             args=args,
             timeout_ms=timeout,
         ) as done:
+            await cursor.travel_to(ctx, page, locator)
             await locator.fill(value, timeout=timeout)
             if submit:
                 await locator.press("Enter", timeout=timeout)
@@ -405,29 +505,20 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         return done.result
 
     @mcp.tool
+    @evidence.around(ctx)
     async def press_key(
         key: str,
         reason: str = "",
         submits: bool = False,
         confirm: bool = False,
         download: bool = False,
+        capture: bool = False,
     ) -> dict:
-        """Press a keyboard key (e.g. 'Enter', 'Escape', 'Control+a') on the page.
-
-        No key is treated as special: Enter, Space and anything else all send
-        whatever the page decides to send, and that is judged when it happens.
-        Set ``submits=true`` if you are deliberately sending a form. A key that
-        makes the page navigate where no approval reaches is answered
-        ``blocked_by_policy`` and the tab has not moved (see ``click``); one that
-        opens a tab answers ``new_tab: true`` and ``tab_count``.
-
-        Set ``download=true`` if the key is meant to save a file: that asks for
-        permission to write one, and the reply carries ``download`` once it is
-        saved. A key that starts a download without it is cancelled and answered
-        ``download_blocked``; repeat it with ``download=true``.
-
-        A native dialog the page raised is answered at once and listed under
-        ``dialogs`` in the reply.
+        """Press a key (`Enter`, `Escape`, `Control+a` ...). No key is special: what the page does
+        with it is judged when it happens, so declare `submits=true` when the key sends a form
+        and `download=true` when it saves a file (else `blocked_by_policy` / `download_blocked`).
+        Reply: `visual_change`, and `new_tab`, `dialogs` or `download` when they happened.
+        `capture=true` adds the after-image.
         """
         page, err = await acquire_page(ctx)
         if err:
@@ -469,26 +560,34 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return reply
 
     @mcp.tool
+    @evidence.around(ctx)
     async def hover(
-        selector: str,
+        selector: str = "",
         reason: str = "",
         confirm: bool = False,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        x: float | None = None,
+        y: float | None = None,
+        capture: bool = False,
     ) -> dict:
-        """Move the pointer over the first element matching ``selector``.
-
-        For menus and tooltips that only open while the pointer is on their
-        trigger: hover, then ``click`` the item that appeared. Nothing is
-        pressed, so no form is sent by it.
-
-        Fails fast like ``click``: ``not_found``, ``hidden`` or ``disabled``
-        before anyone is asked, then ``timeout``, ``element_not_actionable``
-        (covered, detached) or ``page_closed`` within ``timeout_ms`` (default
-        10000, max 30000). The reply says how many elements matched (``matches``;
-        the first is hovered) and what was hovered (``hovered``: tag, role, name).
-        A page that navigates where no approval reaches as the pointer arrives is
-        answered ``blocked_by_policy`` (see ``click``).
+        """Move the pointer over the first element matching `selector`, or the point `x`, `y` of the
+        latest screenshot: for menus and tooltips, then click what appeared. Nothing is pressed.
+        Fails fast like click; a navigation it sets off where no approval reaches is
+        `blocked_by_policy`. Reply: `matches`, `hovered`, `visual_change`.
         """
+        if x is not None or y is not None:
+            return await _pointer_at(
+                "hover",
+                x,
+                y,
+                reason=reason,
+                submits=False,
+                confirm=confirm,
+                timeout_ms=timeout_ms,
+                download=False,
+            )
+        if not selector:
+            return _no_target()
         page, err = await acquire_page(ctx)
         if err:
             return err
@@ -538,6 +637,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             seen = await _read_target(everything, target)
             if "clicked" in seen:
                 seen["hovered"] = seen.pop("clicked")
+            await cursor.travel_to(ctx, page, target)
             await target.hover(timeout=timeout)
             after.acted()
             done.result = {"status": "ok", "url": page.url, **seen}
@@ -553,6 +653,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         return done.result
 
     @mcp.tool
+    @evidence.around(ctx)
     async def scroll(
         to: str = "",
         by_y: int = 0,
@@ -560,23 +661,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         reason: str = "",
         confirm: bool = False,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
+        capture: bool = False,
     ) -> dict:
-        """Scroll the page. Give exactly one of ``to``, ``by_y`` or ``selector``.
-
-        - ``to='top'`` / ``to='bottom'``: jump to that end of the document.
-        - ``by_y``: scroll by that many pixels, positive down and negative up
-          (at most 20000 either way per call), with the mouse wheel.
-        - ``selector``: bring the first matching element into view.
-
-        Pages that load more as you reach the end (feeds, lazy lists) grow
-        after a scroll, so call ``scroll(to='bottom')`` again until the reply
-        says ``at_bottom``. The reply is ``scroll_y``, ``scroll_height`` and
-        ``at_bottom`` once the position has settled. A ``scroll`` that moved
-        nothing says so: the content may sit in an inner scrolling panel, which
-        ``selector`` on an element inside it reaches.
-
-        ``selector`` fails fast like ``click`` (``not_found``, ``hidden``,
-        ``disabled``, ``timeout``, ``page_closed``).
+        """Scroll by exactly one of `to` (`top`/`bottom`), `by_y` (pixels, at most 20000 either way)
+        or `selector` (into view). Reply: `scroll_y`, `scroll_height`, `at_bottom`,
+        `visual_change`. A feed that grows: scroll to the bottom again until `at_bottom`. Nothing
+        moved: the content may sit in an inner panel; scroll to a `selector` inside it.
         """
         chosen = [
             name for name, given in (("to", to), ("by_y", by_y), ("selector", selector)) if given

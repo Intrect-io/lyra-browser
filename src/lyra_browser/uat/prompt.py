@@ -23,6 +23,11 @@ How the browser works
   handle. Pass that handle, exactly as written, as the selector of click, type_text,
   hover, select_option or upload_file. Handles belong to the latest tree read: read
   again after navigating or whenever the page changes.
+- When you already know the next few actions on a page — fill these fields, pick that
+  option, press Next — do them in one run_steps call instead of one call each: a list
+  of {"tool": ..., "args": {...}} steps run in order, stopping at the first that fails,
+  then the page is read once (observe="tree"). A step that changes the page ends the
+  refs read before it, so give later steps selectors that survive (#id, text=...).
 - read_page (text) is the cheapest way to read. Take a screenshot only for what text
   cannot carry: layout, images, charts, a phone-width page. You see the picture.
 - Move around the way a person does: click the links and buttons you can see. navigate is

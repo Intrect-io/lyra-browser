@@ -228,7 +228,7 @@ async def test_a_navigation_error_the_browser_never_backed_with_a_download_is_no
 ):
     monkeypatch.setattr(downloads, "EVENT_WAIT_S", 0.05)
 
-    async def starts_a_download_nobody_reports(url, wait_until=None):
+    async def starts_a_download_nobody_reports(url, wait_until=None, timeout=None):
         raise RuntimeError(f'Page.goto: Download is starting\nCall log:\n  - navigating to "{url}"')
 
     env.page.goto = starts_a_download_nobody_reports

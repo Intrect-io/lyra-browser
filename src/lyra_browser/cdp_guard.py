@@ -207,6 +207,7 @@ class PausedRequest:
     def __init__(
         self, event: dict, frames: dict[str, PausedFrame], redirect_from: str = ""
     ) -> None:
+        self.target_id = ""
         req = event["request"]
         self.url: str = req["url"]
         self.method: str = req["method"]
@@ -658,6 +659,8 @@ class CdpGuard:
             view = PausedRequest(
                 params, target.frames.frames, self._redirect_source(session, params)
             )
+            # Which tab (or iframe) asked: spaces judge a request by its owner.
+            view.target_id = target.target_id
             allow = self._judge.decide(view)
         except Exception as exc:  # noqa: BLE001 — a broken guard must not open the gate
             allow = self._judge.verdict_on_error(exc)
@@ -738,6 +741,12 @@ class CdpGuard:
         # Registered here, not in the task: events for the session may follow before the
         # task first runs.
         self._targets[session] = target
+        # Spaces: a popup belongs to whoever owns its opener, an out-of-process iframe to
+        # whoever owns its page. Told now, synchronously: the target is held for the
+        # debugger, so nothing it requests is judged before this has run.
+        attached = getattr(self._judge, "target_attached", None)
+        if attached is not None:
+            attached(target.target_id, info.get("openerId") or info.get("parentId"))
         task = asyncio.ensure_future(self._setup(target, waiting))
         self._setups.add(task)
         task.add_done_callback(self._setups.discard)

@@ -96,10 +96,7 @@ Other envelopes:
 - unattended: headless, nobody is watching, so the collaboration tools cannot
   reach a human. Finish the task yourself or stop and say it needs an attended
   session. open_browser reports the mode in its "attended" field.
-- session_conflict: another session holds this browser, which serves one at a
-  time. Do not retry in a loop; it is handed on when that session closes it or
-  has been idle for a while. Tell the user if you need it sooner.
-- blocked_by_policy: a navigation no approval covers was refused, usually one
+{sessions}- blocked_by_policy: a navigation no approval covers was refused, usually one
   the page started. click, type_text, press_key and hover answer it too when
   the page navigated after them, and the tab has not moved. Report it and ask
   for that destination explicitly with navigate; when the reply carries
@@ -125,6 +122,7 @@ Addressing elements:
 
 Etiquette:
 - Read before acting (read_page / get_url / screenshot).
+- Several known actions in a row: one run_steps call.
 {seeing}
   read_page is cheaper: take a picture only for what text cannot carry
   (layout, charts, images, CAPTCHAs to hand off).
@@ -139,6 +137,15 @@ _HANDOFF_UNATTENDED = (
 )
 
 
+_ONE_SESSION = """- session_conflict: another session holds this browser, which serves one at a
+  time. Do not retry in a loop; it is handed on when that session closes it or
+  has been idle for a while. Tell the user if you need it sooner.
+"""
+_SPACES = """- Other sessions share this browser (spaces): you see and act on your own tabs
+  only; not_your_tab means another session's or the user's. Cookies are shared.
+"""
+
+
 def instructions_for(cfg: Config) -> str:
     """The server instructions, true for this client and this mode.
 
@@ -150,10 +157,20 @@ def instructions_for(cfg: Config) -> str:
     if cfg.watch:
         opening += _OVER_VNC
     handoff = _HANDOFF_ATTENDED if cfg.attended else _HANDOFF_UNATTENDED
-    return opening + "\n" + _BODY.format(seeing=_SEEING[cfg.client], handoff=handoff)
+    sessions = _SPACES if cfg.spaces else _ONE_SESSION
+    return (
+        opening
+        + "\n"
+        + _BODY.format(seeing=_SEEING[cfg.client], handoff=handoff, sessions=sessions)
+    )
 
 
 def build_server(config: Config | None = None) -> FastMCP:
+    return build_server_with_context(config)[0]
+
+
+def build_server_with_context(config: Config | None = None) -> tuple[FastMCP, ServerContext]:
+    """The server and the context its tools share (``shared.py`` stops its browser)."""
     cfg = config or Config.from_env()
     ctx = ServerContext(
         config=cfg,
@@ -177,4 +194,4 @@ def build_server(config: Config | None = None) -> FastMCP:
     async def healthz(_request: Request) -> Response:
         return PlainTextResponse("ok")
 
-    return mcp
+    return mcp, ctx
