@@ -550,6 +550,21 @@ class NavigationGuard:
                 key=None,
             )
             return self._refuse(intent, None)
+        denied = self._denied_entry(intent)
+        if denied:
+            # Before the user's turn and before every grant: the operator's deny list wins
+            # over every other yes, and the guard is the one place that sees a page's own
+            # navigation, a declared form's real destination and an http:// or dotted
+            # spelling of the host. While the user drives it holds too: the guard cannot
+            # tell their navigation from a script's on the page they were handed.
+            self._record(
+                intent,
+                False,
+                status="denied" if self._mode != "observe" else "would_deny",
+                reason=f"origin is on denied_origins (matched {denied})",
+                key=key,
+            )
+            return self._refuse(intent, key)
         # The user's turn is the space's that handed over (spaces on: the owner of the tab
         # the request came from), and waves through that space's tabs alone.
         collab = self.collab_of(key) if self.collab_of is not None else self._collab
@@ -599,6 +614,18 @@ class NavigationGuard:
         if allowed:
             return True
         return self._refuse(intent, key)
+
+    def _denied_entry(self, intent: Intent) -> str | None:
+        """The ``denied_origins`` entry this request reaches, or None.
+
+        The destination always: a SUBMIT is judged on its sender (``subject``), but the
+        form's data goes to ``target``. The sender too, so a denied page sends nothing.
+        """
+        for origin in (intent.target, intent.subject):
+            entry = self._config.origin_denied(origin)
+            if entry is not None:
+                return entry
+        return None
 
     def _refuse(self, intent: Intent, key: str | None) -> bool:
         """Count a refusal for ``key``'s space (or the holder's) — or, observing, let it go."""

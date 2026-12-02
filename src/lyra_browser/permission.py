@@ -125,10 +125,18 @@ class Grant:
             return False
         if self.initiator is None:
             return True
+        if initiator is None:
+            return False
+        if self.initiator.is_opaque or initiator.is_opaque:
+            # An opaque origin is never the same page twice: every blank tab and every
+            # about:blank popup reads as `about:`. Bound to one, a grant is a ticket for
+            # the one request it was approved for (``is_one_shot``), never a lease that
+            # a page-opened about:blank popup could ride to the same destination later.
+            return self.uses_left is not None and self.initiator == initiator
         # A grant earned from one page does not license another page to drive the
         # same destination — that is how one approved bank visit would otherwise
         # become an open door for every hostile page afterwards.
-        return initiator is not None and self.initiator == initiator
+        return self.initiator == initiator
 
 
 class PermissionStore:
@@ -168,7 +176,7 @@ class PermissionStore:
         # yes and the browser said no, seconds apart.
         existing = (
             None
-            if self.is_one_shot(origin, capability)
+            if self.is_one_shot(origin, capability, initiator)
             else next(
                 (
                     g
@@ -194,14 +202,22 @@ class PermissionStore:
         return entry
 
     @staticmethod
-    def is_one_shot(origin: Origin, capability: Capability) -> bool:
-        """One use only — an effect that cannot be undone, or an opaque origin.
+    def is_one_shot(
+        origin: Origin, capability: Capability, initiator: Origin | None = None
+    ) -> bool:
+        """One use only — an effect that cannot be undone, or an opaque origin on either end.
 
         Public because the consent broker must know it: a one-shot grant belongs
         to the single action that bought it, so it can never stand in as "already
-        approved" for a later one.
+        approved" for a later one. An opaque *initiator* (a blank tab, an about:blank
+        popup) makes it one-shot too: such pages are indistinguishable from each other,
+        so a lease bound to one would be a lease bound to all of them.
         """
-        return capability in _SINGLE_USE or origin.is_opaque
+        return (
+            capability in _SINGLE_USE
+            or origin.is_opaque
+            or (initiator is not None and initiator.is_opaque)
+        )
 
     def _make(
         self,
@@ -215,7 +231,7 @@ class PermissionStore:
             origin=origin,
             capability=capability,
             expires_at=now + self._ttl_s,
-            uses_left=1 if self.is_one_shot(origin, capability) else None,
+            uses_left=1 if self.is_one_shot(origin, capability, initiator) else None,
             initiator=initiator,
             # Only an origin that cannot distinguish its own URLs needs pinning.
             subject_url=subject if (origin.is_opaque and subject) else "",
@@ -257,7 +273,9 @@ class PermissionStore:
         that any later POST could ride.
         """
         for entry in grants:
-            if self.is_one_shot(entry.origin, entry.capability) and entry.uses_left:
+            # Counted uses mark a one-shot grant, whatever made it one (the scope, an
+            # opaque destination, an opaque initiator); a lease has ``None``.
+            if entry.uses_left:
                 entry.uses_left = 0
 
     def revoke_all(self, session: str | None = None) -> None:

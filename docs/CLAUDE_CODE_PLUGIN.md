@@ -89,7 +89,7 @@ in your shell.
 | Follow bypass mode | `LYRA_BROWSER_FOLLOW_BYPASS` | On (default): while Claude Code runs in bypassPermissions mode, lyra stops asking too. Navigation, sends, uploads, downloads and publishing go ahead with no dialog, audited as `consent_channel=bypass`. Denied sites, `file:`/`data:` URLs and the release of a takeover are still refused or asked about. Off: lyra asks as Approval says, whatever Claude Code's mode. See [Bypass mode](#bypass-mode). |
 | Trusted sites | `LYRA_BROWSER_TRUSTED_ORIGINS` | Not asked about for navigation. `https://host`, bare `host`, or `*.example.com`, comma-separated. Never covers sending, uploading, downloading or publishing. |
 | Send-trusted sites | `LYRA_BROWSER_TRUSTED_SEND_ORIGINS` | Sending a form and uploading also pre-approved, for acceptance runs against your own product. A separate list. |
-| Denied sites | `LYRA_BROWSER_DENIED_ORIGINS` | Refused whatever else says yes. |
+| Denied sites | `LYRA_BROWSER_DENIED_ORIGINS` | Refused whatever else says yes, on the user's turn too. Matched on the host: `http://`, another port and a trailing dot are refused as well. |
 | Consent timeout | `LYRA_BROWSER_CONSENT_TIMEOUT` | Seconds a dialog waits before the action counts as denied (default 300). |
 | Navigation guard backend | `LYRA_BROWSER_GUARD` | `route` or `cdp`; see the README's Guard backends. |
 | Headless | `LYRA_BROWSER_HEADLESS` | Unset: a window wherever one can open, and headless (`attended=false`) on Linux with no `DISPLAY`/`WAYLAND_DISPLAY` unless `lyra-browser vnc install` keeps a VNC display up there. Set to off, it asks for a window even there, and Chrome fails to launch without a reachable X server. |

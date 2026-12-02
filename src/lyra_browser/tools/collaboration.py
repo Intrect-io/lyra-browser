@@ -17,10 +17,9 @@ from fastmcp import FastMCP
 
 from .. import cursor
 from ..approval import TakeoverActive
-from ..context import ServerContext, acquire_page, claim_session
+from ..context import ServerContext, acquire_page, claim_session, current_session_key
 from ..origin import parse_origin
 from ..permission import Capability
-from .scope import require
 
 # Injected once per call: draws a temporary outline + scrolls the element in view.
 _HIGHLIGHT_JS = """
@@ -151,30 +150,42 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def resume_after_takeover(reason: str = "") -> dict:
-        """Take control back once the user has handed it over. The release is asked through the
-        consent channel, like any other approval.
+        """Take control back once the user has handed it over. Asked of the user through the
+        consent channel; no earlier approval, trusted site or autonomous mode answers for them.
         """
         page, err = await acquire_page(ctx)
         if err:
             return err
         origin = parse_origin(page.url)
         if ctx.collab.takeover:
-            denied, bought = await require(
-                ctx,
-                "resume_after_takeover",
-                target=origin,
-                capabilities=[Capability.INTERACT],
+            # The person's question alone (``person_only``): the agent's live lease on the
+            # site, the trusted lists, bypass mode and the autonomous channel would all let
+            # the agent end the person's turn itself. ``confirm=True`` still answers on a
+            # client that cannot be asked at all (channel ``legacy``, or ``auto`` without
+            # elicitation): there the person hands back in chat, as README documents.
+            decision = await ctx.consent.request(
+                action="resume_after_takeover",
+                origin=origin,
+                capability=Capability.INTERACT,
+                session=current_session_key(ctx),
                 initiator=origin,
-                reason=reason or "The user is handing control back.",
-                confirm=True,
+                detail=reason or "The user is handing control back.",
+                legacy_confirm=True,
                 subject=getattr(page, "url", ""),
+                person_only=True,
             )
-            if denied:
-                return TakeoverActive(
-                    ctx.collab.takeover_reason or "The user still holds the session."
-                ).envelope()
-            # Clearing a flag issues no request, so nothing can spend this later.
-            ctx.perms.release_unspent(bought)
+            if not decision:
+                held = ctx.collab.takeover_reason or "The user still holds the session."
+                if decision.asked:
+                    return TakeoverActive(held).envelope()
+                # Nobody could be asked: not a "no" from the person, and not a yes either.
+                return {
+                    "status": "needs_approval",
+                    "action": "resume_after_takeover",
+                    "reason": f"Only the user can hand the window back. {decision.detail}",
+                    "hint": "The window stays the user's. Ask them in chat to hand it back "
+                    "from their client; do not act on the page until they have.",
+                }
         ctx.collab.takeover = False
         ctx.collab.takeover_reason = ""
         ctx.collab.end_user_turn()

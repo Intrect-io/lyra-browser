@@ -369,15 +369,40 @@ class TrustedOrigins:
         """
         if origin.is_opaque:
             return None
+        # Exactly as spelt: a trusted list errs toward asking, so `kvraudio.com.` (the
+        # same host fully qualified) is asked about. The deny list is matched the other
+        # way (``host_entry_for``).
         if origin in self.origins:
             return origin.describe()
         if origin.scheme == "https" and origin.port is None:
-            for suffix in self.suffixes:
-                head = origin.host.removesuffix("." + suffix)
-                # Something real must stand in front of the dot: `*.example.com`
-                # is not `example.com`, nor `.example.com`, nor `a..example.com`.
-                if head != origin.host and _is_hostname(head):
-                    return f"*.{suffix}"
+            return self._suffix_for(origin.host)
+        return None
+
+    def host_entry_for(self, origin: Origin) -> str | None:
+        """The entry naming ``origin``'s host on any scheme and port, or None. For a deny list.
+
+        A list of sites to refuse has to hold however the site is reached: ``http://`` as
+        well as ``https://`` (the upgrade from one to the other is a hop the guard lets
+        through unjudged), another port, a trailing dot. An entry with an explicit port
+        still names that port alone.
+        """
+        if origin.is_opaque:
+            return None
+        # `bank.example.` is the same host fully qualified: the browser resolves and
+        # serves it as `bank.example`, so a deny list must not tell the two apart.
+        host = origin.host.rstrip(".")
+        for entry in self.origins:
+            if entry.host == host and (entry.port is None or entry.port == origin.port):
+                return entry.describe()
+        return self._suffix_for(host)
+
+    def _suffix_for(self, host: str) -> str | None:
+        for suffix in self.suffixes:
+            head = host.removesuffix("." + suffix)
+            # Something real must stand in front of the dot: `*.example.com`
+            # is not `example.com`, nor `.example.com`, nor `a..example.com`.
+            if head != host and _is_hostname(head):
+                return f"*.{suffix}"
         return None
 
 
@@ -651,10 +676,14 @@ class Config:
         self.denied_origins = parse_trusted_origins(self.denied_origins).entries
 
     def origin_denied(self, origin: Origin) -> str | None:
-        """The ``denied_origins`` entry that matches ``origin``, or None."""
+        """The ``denied_origins`` entry that matches ``origin``, or None.
+
+        Matched on the host (``TrustedOrigins.host_entry_for``): a denied site stays
+        denied over ``http``, on another port and spelt with a trailing dot.
+        """
         if not self.denied_origins:
             return None
-        return parse_trusted_origins(self.denied_origins).entry_for(origin)
+        return parse_trusted_origins(self.denied_origins).host_entry_for(origin)
 
     @property
     def attended(self) -> bool:
