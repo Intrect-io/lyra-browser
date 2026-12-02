@@ -1,0 +1,70 @@
+{
+  "date": "2026-12-02",
+  "lyra_commit": "6bf6cc2f17d1",
+  "chrome_version": "Google Chrome 157.0.8103.38",
+  "browsers": {
+    "native": "chrome",
+    "playwright": "chrome"
+  },
+  "reads": 7,
+  "headless": true,
+  "pages": [
+    {
+      "cards": 100,
+      "drivers": {
+        "native": {
+          "elements": 450,
+          "chars": 16800,
+          "median_s": 0.0759,
+          "min_s": 0.0641,
+          "text_sha256": "6d6e8ae6d25b50e6db8c303ada1970851390ac6df5d40c15d9ae34dadda07cfd"
+        },
+        "playwright": {
+          "elements": 450,
+          "chars": 16803,
+          "median_s": 0.057,
+          "min_s": 0.0482,
+          "text_sha256": "9fcdb881f4c69c5d2e67c073a4b06c52eb310e548f0624446fa923da2487486c"
+        }
+      }
+    },
+    {
+      "cards": 500,
+      "drivers": {
+        "native": {
+          "elements": 2050,
+          "chars": 79368,
+          "median_s": 0.3344,
+          "min_s": 0.3078,
+          "text_sha256": "5e2005786e7f5b96b9c3676a4e60dd2857b016f856cdf233c4e303813cbc8c8d"
+        },
+        "playwright": {
+          "elements": 2050,
+          "chars": 83473,
+          "median_s": 0.225,
+          "min_s": 0.1695,
+          "text_sha256": "f6ad2416aa663c20da4f73750def374c0a9fee8fa0a53fc25a1aed3ce18027c9"
+        }
+      }
+    },
+    {
+      "cards": 1500,
+      "drivers": {
+        "native": {
+          "elements": 6050,
+          "chars": 238368,
+          "median_s": 0.9541,
+          "min_s": 0.9367,
+          "text_sha256": "92fd21506e66d5d3a7037b22d9841f3584d25ceccefc8effa603a4f52e31bb26"
+        },
+        "playwright": {
+          "elements": 6050,
+          "chars": 250473,
+          "median_s": 0.5937,
+          "min_s": 0.5537,
+          "text_sha256": "37ac20eef3348da85cf70b90f939c758872345e5b5d787633fa91f235304d648"
+        }
+      }
+    }
+  ]
+}
