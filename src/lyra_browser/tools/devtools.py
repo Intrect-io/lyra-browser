@@ -198,19 +198,49 @@ async def _body_of(entry: NetworkEntry, limit: int) -> dict[str, Any]:
     return {"body_bytes": len(raw), "body": clip(text, limit), "truncated": len(text) > limit}
 
 
+def _inspected(ctx: ServerContext, extra: list | tuple = ()):
+    """Whether a URL's traffic is open to this caller: a live INSPECT grant covers it.
+
+    INSPECT answers "may the model read this site's traffic whole" (bodies, query values),
+    so it is matched on the origin the traffic belongs to, never on the page it was read
+    from: a grant for one site must not open another's. An opaque origin (``file:``,
+    ``data:``) is one URL per grant, as its prompt named it, never every file at once.
+    """
+    try:
+        grants = ctx.perms.live_grants(current_session_key(ctx))
+    except Exception:  # noqa: BLE001 - no session to name: nothing is held
+        grants = []
+    held = [g for g in [*grants, *extra] if g is not None and g.capability is Capability.INSPECT]
+    sites = {g.origin for g in held if not g.origin.is_opaque}
+    pinned = {(g.origin, g.subject_url) for g in held if g.origin.is_opaque and g.subject_url}
+
+    def opens(url: str) -> bool:
+        origin = parse_origin(url)
+        if origin.is_opaque:
+            return (origin, loggable_url(url)) in pinned
+        return origin in sites
+
+    return opens
+
+
 def _har_dir(ctx: ServerContext) -> Path:
     base = ctx.config.data_dir or ctx.config.capture_dir.parent
     return Path(base) / "har"
 
 
-def _har_headers(headers: Any) -> list[dict[str, str]]:
+def _har_headers(headers: Any, full_urls: bool = False) -> list[dict[str, str]]:
     return [
         {"name": k, "value": v}
-        for k, v in redact_headers(headers if isinstance(headers, dict) else {}).items()
+        for k, v in redact_headers(
+            headers if isinstance(headers, dict) else {}, full_urls=full_urls
+        ).items()
     ]
 
 
 def _har_entry(entry: NetworkEntry, full_urls: bool, body: dict[str, Any] | None) -> dict:
+    """One HAR entry. ``full_urls`` only for an entry of an origin INSPECT is held for: its
+    URL and its URL-carrying headers whole; every other entry is as ``network_requests``
+    shows it."""
     request, response = entry.request, entry.response
     timing = getattr(request, "timing", None) if request is not None else None
     timing = timing if isinstance(timing, dict) else {}
@@ -229,7 +259,7 @@ def _har_entry(entry: NetworkEntry, full_urls: bool, body: dict[str, Any] | None
             "method": entry.method,
             "url": url,
             "httpVersion": "",
-            "headers": _har_headers(getattr(request, "headers", None)),
+            "headers": _har_headers(getattr(request, "headers", None), full_urls),
             "queryString": [],
             "cookies": [],
             "headersSize": -1,
@@ -239,7 +269,7 @@ def _har_entry(entry: NetworkEntry, full_urls: bool, body: dict[str, Any] | None
             "status": entry.status or 0,
             "statusText": entry.status_text,
             "httpVersion": "",
-            "headers": _har_headers(getattr(response, "headers", None)),
+            "headers": _har_headers(getattr(response, "headers", None), full_urls),
             "cookies": [],
             "content": content,
             "redirectURL": "",
@@ -360,6 +390,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return refused
         _attach_open_tabs(ctx)
         viewer = _viewer(ctx)
+        opens = _inspected(ctx) if url_contains else None
         out = _recorder(ctx).network(
             since=since,
             url_contains=url_contains,
@@ -368,6 +399,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             failed_only=failed_only,
             limit=limit,
             viewer=viewer,
+            full_url=opens,
         )
         out["status"] = "ok"
         out["counts"] = _recorder(ctx).counts(viewer)
@@ -422,12 +454,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         req_headers = await _bounded(request.all_headers()) if request is not None else None
         if req_headers is None and request is not None:
             req_headers = getattr(request, "headers", None)
-        out["request_headers"] = redact_headers(req_headers)
+        out["request_headers"] = redact_headers(req_headers, full_urls=body)
         if response is not None:
             resp_headers = await _bounded(response.all_headers())
             if resp_headers is None:
                 resp_headers = getattr(response, "headers", None)
-            out["response_headers"] = redact_headers(resp_headers)
+            out["response_headers"] = redact_headers(resp_headers, full_urls=body)
             out["status_text"] = entry.status_text
         post = getattr(request, "post_data", None) if request is not None else None
         if isinstance(post, str) and post:
@@ -563,7 +595,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     ) -> dict:
         """Save your network log as a HAR file and return its path (credentials redacted, URLs
         without query values). `include_bodies=true` asks for INSPECT on the page's origin and
-        adds full URLs and text bodies.
+        adds full URLs and text bodies for the origins you hold INSPECT for; `withheld` lists
+        the others.
         """
         if (refused := await _caller_space(ctx)) is not None:
             return refused
@@ -593,19 +626,34 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                     "export_har", {}, status="needs_approval", origin=origin.describe()
                 )
                 return denied
-            wanted = [e for e in entries if e.state == "finished" and _is_textual(e.mime_type)]
+            # The approval names the page's origin; the log holds every site the tabs
+            # talked to. Each entry is opened only for an origin INSPECT is held for (this
+            # approval, or an earlier one on that site); the rest stay as network_requests
+            # shows them, and are listed so each can be asked for on its own (audit A10).
+            opens = _inspected(ctx, bought)
+            opened = {e.id for e in entries if opens(e.url)}
+            withheld = sorted(
+                {parse_origin(e.url).describe() for e in entries if e.id not in opened}
+            )
+            wanted = [
+                e
+                for e in entries
+                if e.id in opened and e.state == "finished" and _is_textual(e.mime_type)
+            ]
             deadline = time.monotonic() + _HAR_BODY_BUDGET_S
             async with released(ctx, bought, grace_s=0):
                 for entry in wanted:
                     if time.monotonic() > deadline:
                         break
                     bodies[entry.id] = await _body_of(entry, _MAX_HAR_BODY_CHARS)
+        else:
+            opened, withheld = set(), []
         har = {
             "log": {
                 "version": "1.2",
                 "creator": {"name": "lyra-browser", "version": _version()},
                 "pages": [],
-                "entries": [_har_entry(e, include_bodies, bodies.get(e.id)) for e in entries],
+                "entries": [_har_entry(e, e.id in opened, bodies.get(e.id)) for e in entries],
             }
         }
         directory = _har_dir(ctx)
@@ -624,6 +672,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             "entries": len(entries),
             "bodies": sum(1 for b in bodies.values() if "body" in b),
             "dropped": recorder.network_dropped_for(viewer),
+            **({"withheld": withheld} if withheld else {}),
         }
 
     @mcp.tool

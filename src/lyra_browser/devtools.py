@@ -42,7 +42,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .origin import loggable_url
+from .origin import loggable_url, redacted_query
 
 # The viewer of a read that sees every entry: spaces off.
 ALL: Any = object()
@@ -62,13 +62,40 @@ _SECRET_WORDS = re.compile(r"(token|secret|api-?key|session|csrf|xsrf|auth|passw
 _CONSOLE_LEVELS = ("debug", "log", "info", "warning", "error")
 
 
-def redact_headers(headers: dict[str, str] | None) -> dict[str, str]:
-    """Headers with credential values replaced: names stay, so "was it sent" is answered."""
+# A URL anywhere in a header value: a redirect's target (an OAuth ``code=`` rides in it), the
+# page a request came from (a reset token in its query), a ``Link`` preload's signed URL, a
+# CSP ``report-uri``, a ``Ping-To``, a ``Refresh`` in any of its spellings, HTTP/2's
+# ``:path``. Absolute or relative, its query is the part that goes.
+_QUERY_IN_URL = re.compile(
+    r"((?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^\s<>\"',;?#]*|/[^\s<>\"',;?#]*|^)\?([^\s<>\"',;#]*)"
+)
+# Userinfo in an absolute URL: ``https://user:pass@host``.
+_USERINFO = re.compile(r"(//)[^/\s<>\"',;@]*@")
+
+
+def _redact_urls(value: str) -> str:
+    """``value`` with every URL's query values and userinfo gone, the rest as it was."""
+    value = _USERINFO.sub(r"\1<redacted-userinfo>@", value)
+    return _QUERY_IN_URL.sub(lambda m: f"{m.group(1)}?{redacted_query(m.group(2))}", value)
+
+
+def redact_headers(headers: dict[str, str] | None, *, full_urls: bool = False) -> dict[str, str]:
+    """Headers with credential values replaced: names stay, so "was it sent" is answered.
+
+    A URL inside any header value keeps no query values or userinfo, as every URL shown
+    without INSPECT does; ``full_urls`` (INSPECT held) keeps it whole.
+    """
     out: dict[str, str] = {}
     for name, value in (headers or {}).items():
         key = str(name).lower()
         secret = key in _SECRET_HEADERS or _SECRET_WORDS.search(key) is not None
-        out[key] = REDACTED if secret else str(value)
+        text = str(value)
+        if secret:
+            out[key] = REDACTED
+        elif full_urls:
+            out[key] = text
+        else:
+            out[key] = _redact_urls(text)
     return out
 
 
@@ -494,13 +521,23 @@ class DevtoolsRecorder:
         failed_only: bool = False,
         limit: int = 100,
         viewer: Any = ALL,
+        full_url: Callable[[str], bool] | None = None,
     ) -> dict[str, Any]:
+        """``full_url(url)``: whether ``url_contains`` may look at this URL whole (INSPECT
+        held on its origin). Otherwise it matches the URL as the row shows it, without query
+        values: a filter that saw them would answer, one character a call, what the row
+        hides (audit A14)."""
         needle = url_contains.lower()
+
+        def searched(e: NetworkEntry) -> str:
+            if full_url is not None and full_url(e.url):
+                return e.url.lower()
+            return loggable_url(e.url).lower()
 
         def keep(e: NetworkEntry) -> bool:
             if e.seq <= since:
                 return False
-            if needle and needle not in e.url.lower():
+            if needle and needle not in searched(e):
                 return False
             if resource_type and e.resource_type != resource_type:
                 return False

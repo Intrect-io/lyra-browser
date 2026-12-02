@@ -586,7 +586,7 @@ What Chrome's DevTools panels show, as tools. What they return was produced by t
 | `network_request(id, body)` | One request: headers, timing breakdown, sizes; `body=true` adds the body and full URL | `INSPECT` for the body |
 | `page_performance()` | Performance: Navigation Timing, paints, FCP/LCP/CLS (INP after interactions), resources, JS heap | none |
 | `storage(kind, reveal)` | Application: cookies, localStorage, sessionStorage — names, sizes, flags | `INSPECT` for values |
-| `export_har(include_bodies)` | Network → Save as HAR (1.2), under `<data_dir>/har` | `INSPECT` for bodies |
+| `export_har(include_bodies)` | Network → Save as HAR (1.2), under `<data_dir>/har` | `INSPECT` for bodies, per site |
 | `evaluate(expression)` | The console prompt: runs in the page's own world, awaits a Promise, reports a throw | `EVALUATE`, every call |
 
 - **Console capture is off until `console_messages(capture=true)`.** It needs
@@ -603,7 +603,14 @@ What Chrome's DevTools panels show, as tools. What they return was produced by t
   log), credential headers (`Cookie`, `Set-Cookie`, `Authorization`, `*-token`, `*-key`,
   …) are always `<redacted>` — `INSPECT` does not unredact them — and bodies are never
   buffered: `network_request(body=true)` asks Chrome for one, which may already have let
-  it go (`body_error`).
+  it go (`body_error`). A URL inside a header (`Location`, `Referer`, `Content-Location`,
+  a `Refresh`'s `url=`) loses its query values like any other URL. `url_contains` matches
+  the URL as the row shows it, so it cannot spell out a hidden query value one character
+  at a time; with `INSPECT` held on that site it searches the whole URL. `INSPECT` is per
+  site: `export_har(include_bodies=true)` asks it for the page's site and opens bodies
+  and full URLs only for the sites it is held for; every other site's traffic stays as
+  `network_requests` shows it and is named in `withheld`, so it can be asked for on its
+  own (`network_request(id, body=true)`).
 - **`evaluate` is gated because the guard cannot see what it does.** A `fetch()` POST is
   not a document request, so the navigation guard never judges it; the single-use
   `EVALUATE` grant, whose prompt shows the expression, is the only gate. The expression is

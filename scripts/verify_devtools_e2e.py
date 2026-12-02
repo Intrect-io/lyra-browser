@@ -53,6 +53,12 @@ fetch('/api?token=abc123').then((r) => r.json()).then((d) => {{
   document.getElementById('state').textContent = 'api:' + d.items;
 }});
 fetch('/missing');
+// Another origin (localhost is not 127.0.0.1) and a redirect carrying a code: the
+// pre-1.0 audit's A10 and A15.
+// Built at run time, so the page's own (inspected) source never holds the joined value.
+fetch('http://localhost:' + location.port + '/other?token=' + ['OTHER', 'SECRET'].join('-'))
+  .then((r) => r.text()).catch(() => {{}});
+fetch('/hop').catch(() => {{}});
 fetch('http://127.0.0.1:{CLOSED_PORT}/refused').catch(() => {{}});
 setTimeout(() => {{ throw new Error('kaboom from the page'); }}, 50);
 </script>"""
@@ -80,6 +86,20 @@ class Handler(BaseHTTPRequestHandler):
                 "text/html; charset=utf-8",
                 {"Set-Cookie": f"sid={COOKIE_VALUE}; Path=/"},
             )
+        elif path == "/other":
+            self._send(
+                200,
+                json.dumps({"other": "OTHER-BODY-SECRET"}),
+                "application/json",
+                {"Access-Control-Allow-Origin": "*"},
+            )
+        elif path == "/hop":
+            self.send_response(302)
+            self.send_header("Location", "/landing?code=HOP-SECRET")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/landing":
+            self._send(200, json.dumps({"landed": True}), "application/json")
         elif path == "/api":
             time.sleep(API_DELAY_S)
             self._send(
@@ -208,6 +228,23 @@ async def run_driver(base: str, driver: str, *, headless: bool) -> None:
         failed = await until(refused_failed, "the refused connection to fail")
         expect(bool(failed[0].get("failure")), f"{driver}: a refused connection is failed", failed)
 
+        # url_contains sees what the rows show, not the query values they hide (A14).
+        for probe in ("abc", "token=a", "abc123"):
+            found = (await tools["network_requests"](url_contains=probe))["entries"]
+            expect(found == [], f"{driver}: url_contains={probe!r} cannot see a query value", found)
+
+        async def hop_logged():
+            rows = (await tools["network_requests"](url_contains="/hop"))["entries"]
+            return rows[-1] if rows else None
+
+        hop = await until(hop_logged, "the redirect to be logged")
+        hop_detail = await tools["network_request"](id=hop["id"])
+        expect(
+            "HOP-SECRET" not in json.dumps(hop_detail),
+            f"{driver}: a redirect's Location is shown without its query values (A15)",
+            hop_detail.get("response_headers"),
+        )
+
         detail = await tools["network_request"](id=api["id"])
         expect(
             detail["response_headers"].get("x-request-id") == "req-77"
@@ -277,8 +314,12 @@ async def run_driver(base: str, driver: str, *, headless: bool) -> None:
             har,
         )
         expect(
-            COOKIE_VALUE not in text and "leaky-key" not in text and "abc123" not in text,
-            f"{driver}: the HAR carries no cookie, key or query value",
+            COOKIE_VALUE not in text
+            and "leaky-key" not in text
+            and "abc123" not in text
+            and "HOP-SECRET" not in text
+            and "OTHER-SECRET" not in text,
+            f"{driver}: the HAR carries no cookie, key or query value, in a Location either",
         )
         leased = await tools["export_har"](include_bodies=True)
         expect(
@@ -299,6 +340,16 @@ async def run_driver(base: str, driver: str, *, headless: bool) -> None:
         expect(
             full["bodies"] >= 1 and '{\\"items\\": 3}' in full_text,
             f"{driver}: with INSPECT the HAR has bodies",
+            full,
+        )
+        expect(
+            "OTHER-SECRET" not in full_text and "OTHER-BODY-SECRET" not in full_text,
+            f"{driver}: INSPECT on the page's site opens no other site's traffic (A10)",
+            full.get("withheld"),
+        )
+        expect(
+            any(o.startswith("http://localhost:") for o in full.get("withheld", [])),
+            f"{driver}: the other site is named as withheld",
             full,
         )
 
