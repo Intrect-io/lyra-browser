@@ -33,6 +33,7 @@ async def require(
     reason: str = "",
     confirm: bool = False,
     subject: str = "",
+    shown: str = "",
 ) -> tuple[dict | None, list]:
     """Acquire every capability, or return the envelope explaining the refusal.
 
@@ -55,6 +56,7 @@ async def require(
                 detail=reason,
                 legacy_confirm=confirm,
                 subject=subject,
+                shown=shown,
             )
             if not decision:
                 # Nothing acquired so far may linger either — the action is not happening.

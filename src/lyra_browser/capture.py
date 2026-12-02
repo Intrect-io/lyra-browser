@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .config import Config
+from .private import private_dir, write_private
 
 MIME_PNG = "image/png"
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -75,13 +76,11 @@ def save_capture(config: Config, png: bytes, kind: str) -> Path:
     file and ``os.replace`` so a concurrent reader — VEGA attaching the image
     while we are still writing — cannot observe a truncated file.
     """
-    directory = config.capture_dir
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = private_dir(config.capture_dir)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     final = directory / f"{kind}-{stamp}-{uuid.uuid4().hex[:8]}.png"
     tmp = final.with_suffix(".png.part")
-    with tmp.open("wb") as handle:
-        handle.write(png)
+    write_private(tmp, png)
     os.replace(tmp, final)
     _prune(directory, keep=config.capture_keep)
     return final

@@ -62,6 +62,7 @@ from .audit import AuditLog
 from .config import Config
 from .origin import parse_origin
 from .permission import Capability, Grant, PermissionStore
+from .private import private_dir, private_file, write_private
 
 # How long a navigation the driver says "is starting" a download waits for the
 # download event itself. Measured: the error can land ~10ms before the event.
@@ -203,7 +204,7 @@ def remember_and_prune(directory: Path, saved: str, keep: int) -> None:
     names = names[-keep:]
     scratch = ledger.with_name(ledger.name + ".tmp")
     try:
-        scratch.write_text("\n".join(names) + "\n", encoding="utf-8")
+        write_private(scratch, "\n".join(names) + "\n")
         os.replace(scratch, ledger)
     except OSError:
         pass  # a ledger that cannot be written costs tidiness next time, not the save
@@ -340,6 +341,9 @@ class DownloadWatch:
         self._started = 0
         self._outcomes: list[Outcome] = []
         self._changed = asyncio.Event()
+        # The space this call belongs to, read now while the call's context is live: a
+        # file is reported only to the calls of the space that owns its tab (audit A05).
+        self.session = manager._safe_session()
 
     async def __aenter__(self) -> DownloadWatch:
         self._manager._watches.append(self)
@@ -524,7 +528,12 @@ class Downloads:
             arrival = _Arrival(
                 download, _BLOCKED, "(unknown)", "(unknown)", "", self._safe_session()
             )
-        arrival.watchers = list(self._watches)
+        # Only the calls of the space that owns the tab hear of the file. With spaces off
+        # there is one holder and every watch is theirs; with spaces on, another space's
+        # in-flight call must not learn the name, path or origin of this space's file.
+        arrival.watchers = [
+            w for w in self._watches if self.owner_of is None or w.session == arrival.session
+        ]
         for watch in arrival.watchers:
             watch._started += 1
             watch._changed.set()
@@ -636,14 +645,14 @@ class Downloads:
                 reason=f"{size} bytes is over the {limit} byte limit",
                 **failed,
             )
-        directory = config.download_dir.expanduser().absolute()
-        directory.mkdir(parents=True, exist_ok=True)
+        directory = private_dir(config.download_dir.expanduser().absolute())
         # Written beside its destination and renamed into place, so a reader (VEGA
         # attaching the file) never sees a partial one — and the name is chosen at
         # the last moment, with no await between choosing and taking it.
         part = directory / f".{uuid.uuid4().hex}.part"
         try:
             await download.save_as(part)
+            private_file(part)
             name = unique_name(directory, arrival.suggested)
             os.replace(part, directory / name)
         finally:

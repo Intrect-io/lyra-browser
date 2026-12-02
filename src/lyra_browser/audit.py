@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .private import open_private_append, private_dir
+
 # The run_steps batch the current call is a step of, if any: ``{"id", "index"}``.
 _BATCH: ContextVar[dict | None] = ContextVar("lyra_audit_batch", default=None)
 
@@ -78,8 +80,8 @@ class AuditLog:
             entry["space"] = space
         line = json.dumps(entry, ensure_ascii=False)
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as fh:
+            private_dir(self._path.parent)
+            with open_private_append(self._path) as fh:
                 fh.write(line + "\n")
         except OSError:
             # Auditing must not break the agent loop; surfacing happens elsewhere.

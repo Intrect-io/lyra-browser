@@ -287,6 +287,28 @@ _AFTER_SEND_JS = """() => {
 }"""
 
 
+def _upload_listing(paths: list[Path]) -> str:
+    """The files an upload would hand over, as the person is shown them: the resolved path
+    (a link is named by what it points to) and the size, one per line."""
+    lines = ["Files:"]
+    for path in paths:
+        try:
+            real = path.resolve(strict=True)
+            size = real.stat().st_size if real.is_file() else None
+        except OSError:
+            real, size = path, None
+        lines.append(f"  {real} ({_size(size)})" if size is not None else f"  {path} (not a file)")
+    return "\n".join(lines)
+
+
+def _size(n: int) -> str:
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n} bytes"
+
+
 def _without_passwords(dump: Any) -> Any:
     """Drop a password field's value from what a read returns, whatever the page script said.
 
@@ -718,11 +740,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         confirm: bool = False,
     ) -> dict:
         """Attach local files (`paths`) to the file input `selector` (a hidden `input[type=file]` is
-        fine). Handing a file on this machine to a page needs its own approval, once per call.
-        Missing paths are reported before anything is attached.
+        fine). Handing a file on this machine to a page needs its own approval, once per call;
+        the prompt names each file and its size, and the approval covers exactly those.
         """
-        wanted = [Path(p) for p in paths if p]
-        missing = [str(p) for p in wanted if not p.is_file()]
+        wanted = [Path(p).expanduser() for p in paths if p]
 
         page, err = await acquire_page(ctx)
         if err:
@@ -737,8 +758,6 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return exc.envelope()
         if not wanted:
             return {"status": "error", "reason": "Give at least one path in paths."}
-        if missing:
-            return {"status": "error", "reason": "These paths are not files.", "missing": missing}
         # Usability is checked before permission is asked, so a missing or
         # disabled input neither prompts nor leaves a one-shot UPLOAD grant live.
         target = page.locator(selector).first
@@ -750,6 +769,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 "upload_file", {"selector": selector}, status=unusable, origin=origin.describe()
             )
             return {"status": unusable, "selector": selector, "url": page.url}
+        # The person is asked about the files themselves (audit A09): each one's path and
+        # size, written here, never the model's description of them. Whether a path exists
+        # is answered only after that prompt, so the tool is no probe for files on disk.
+        listing = _upload_listing(wanted)
         denied, bought = await require(
             ctx,
             "upload_file",
@@ -759,6 +782,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             reason=reason,
             confirm=confirm,
             subject=getattr(page, "url", ""),
+            shown=listing,
         )
         if denied:
             ctx.audit.record(
@@ -769,6 +793,20 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             )
             return denied
         async with released(ctx, bought):
+            missing = [str(p) for p in wanted if not p.is_file()]
+            if missing:
+                return {
+                    "status": "error",
+                    "reason": "These paths are not files; nothing was attached.",
+                    "missing": missing,
+                }
+            # Exactly the files the prompt named: had one changed since (replaced, grown,
+            # turned into a link to something else), the approval was for another file.
+            if _upload_listing(wanted) != listing:
+                return {
+                    "status": "error",
+                    "reason": "A file changed after it was approved; nothing was attached.",
+                }
             await target.set_input_files([str(p) for p in wanted])
             ctx.audit.record(
                 "upload_file",

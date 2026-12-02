@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from .cdp_guard import EXIT_GRACE_S, CdpGuard, CdpGuardError, prepare_profile
 from .config import Config, display_alive, display_number
 from .dialogs import DialogHandler
+from .private import private_dir, write_private
 from .profile_import import pinned_candidates
 
 try:  # POSIX only. Without it the profile is simply not guarded, as it never was.
@@ -226,8 +227,8 @@ class UserAgentCache:
             data[channel] = user_agent
         tmp = self._path.with_suffix(".json.part")
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            private_dir(self._path.parent)
+            write_private(tmp, json.dumps(data, indent=1))
             os.replace(tmp, self._path)
         except OSError:
             # A cache that cannot be written costs a relaunch next time; it

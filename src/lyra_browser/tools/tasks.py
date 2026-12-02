@@ -29,15 +29,17 @@ import hashlib
 import json
 import re
 import weakref
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from fastmcp import FastMCP
 
 from ..approval import TakeoverActive
-from ..context import ServerContext, acquire_page, claim_session
+from ..context import ServerContext, acquire_page, claim_session, visible_pages
 from ..origin import loggable_url
 from ..permission import Capability
+from ..private import private_dir, write_private
 from .actionable import DEFAULT_TIMEOUT_MS, check_target, clamp_timeout, guard_action
 from .aftermath import Aftermath
 from .scope import page_origin, require
@@ -279,31 +281,74 @@ async def apply_emulation(page: Any, state: dict[str, Any]) -> list[str]:
     return failed
 
 
-async def grant_geolocation(page: Any) -> str | None:
-    """The permission an overridden position needs, or why it could not be granted."""
+async def grant_geolocation(page: Any, origins: Iterable[str]) -> str | None:
+    """The permission an overridden position needs, for ``origins`` only, or why not.
+
+    Never for every origin: the profile is shared (by the user's own tabs, and by other
+    spaces), and a grant with no origin lets any site read the real position once the
+    override is gone (audit A06).
+    """
     context = page.context
     try:
-        if hasattr(context, "grant_permissions"):
-            await context.grant_permissions(["geolocation"])
-        else:  # the native driver: the browser-level command itself
-            await context._browser_send(
-                "Browser.grantPermissions", {"permissions": ["geolocation"]}
-            )
+        for origin in origins:
+            if hasattr(context, "grant_permissions"):
+                await context.grant_permissions(["geolocation"], origin=origin)
+            else:  # the native driver: the browser-level command itself
+                await context._browser_send(
+                    "Browser.grantPermissions", {"permissions": ["geolocation"], "origin": origin}
+                )
+    except Exception as exc:  # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"[:200]
+    return None
+
+
+async def reset_permissions(page: Any) -> str | None:
+    """Take back every permission granted through the driver, or say why it failed."""
+    context = page.context
+    try:
+        if hasattr(context, "clear_permissions"):
+            await context.clear_permissions()
+        else:
+            await context._browser_send("Browser.resetPermissions", {})
     except Exception as exc:  # noqa: BLE001
         return f"{type(exc).__name__}: {exc}"[:200]
     return None
 
 
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
-    emulation: dict[str, Any] = {}
+    # Per space (audit A06): what each one asked for, and the origins its position was
+    # granted on. Spaces off: one holder, one entry.
+    emulations: dict[str, dict[str, Any]] = {}
+    granted: dict[str, set[str]] = {}
     tabs_seen: set[int] = set()
 
-    def on_new_tab(page: Any) -> None:
-        # Every tab opened after set_emulation is told the same; a popup that loads at
-        # once may run a line of script before this lands, which the README says.
-        if emulation and id(page) not in tabs_seen:
+    def key_of_caller() -> str:
+        if ctx.spaces.concurrent:
+            space = ctx.spaces.caller()
+            return (space.key or "") if space is not None else ""
+        return "holder"
+
+    def key_of_page(page: Any) -> str | None:
+        if not ctx.spaces.concurrent:
+            return "holder"
+        owner = ctx.spaces.owner_of_page(page)
+        return owner.key if owner is not None else None
+
+    async def follow(page: Any) -> None:
+        # A tick first: the tab is adopted into its space by another observer.
+        await asyncio.sleep(0)
+        key = key_of_page(page)
+        state = emulations.get(key) if key is not None else None
+        if state and id(page) not in tabs_seen:
             tabs_seen.add(id(page))
-            asyncio.ensure_future(apply_emulation(page, dict(emulation)))
+            await apply_emulation(page, dict(state))
+
+    def on_new_tab(page: Any) -> None:
+        # Every tab the same space opens after set_emulation is told the same; a popup
+        # that loads at once may run a line of script before this lands (README). A tab of
+        # another space, or the user's, is never touched.
+        if emulations:
+            asyncio.ensure_future(follow(page))
 
     observers = getattr(ctx.session, "page_observers", None)
     if isinstance(observers, list):
@@ -519,13 +564,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         data = content.encode("utf-8")
         if len(data) > _MAX_DELIVERABLE_BYTES:
             return {"status": "invalid_argument", "error": "content is over 1 MB"}
-        directory = deliverables_dir(ctx)
-        directory.mkdir(parents=True, exist_ok=True)
+        directory = private_dir(deliverables_dir(ctx))
         path = directory / name
         if path.exists() and not overwrite:
             return {"status": "exists", "path": str(path), "hint": "pass overwrite=true"}
         tmp = path.with_name(f".{name}.part")
-        tmp.write_bytes(data)
+        write_private(tmp, data)
         tmp.replace(path)
         ctx.audit.record("save_deliverable", {"name": name, "bytes": len(data)})
         return {"status": "ok", "path": str(path), "bytes": len(data)}
@@ -551,9 +595,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         page, err = await acquire_page(ctx)
         if err:
             return err
+        key = key_of_caller()
+        emulation = emulations.setdefault(key, {})
         if clear:
             state = {"geolocation": None, "locale": None, "timezone": None}
             emulation.clear()
+            emulations.pop(key, None)
         else:
             state = {}
             if latitude is not None:
@@ -570,11 +617,25 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 return {"status": "invalid_argument", "error": "nothing to set"}
             emulation.update(state)
         failed = []
+        # This caller's tabs only: another space's and the user's are not theirs to move.
+        mine = visible_pages(ctx) if hasattr(ctx.session, "open_pages") else [page]
         if state.get("geolocation"):
-            problem = await grant_geolocation(page)
+            origins = {o.describe() for tab in mine if not (o := page_origin(tab)).is_opaque}
+            granted.setdefault(key, set()).update(origins)
+            problem = await grant_geolocation(page, sorted(origins))
             if problem:
                 failed.append(f"Browser.grantPermissions: {problem}")
-        for tab in ctx.session.open_pages() if hasattr(ctx.session, "open_pages") else [page]:
+        elif clear and granted.pop(key, None):
+            # The permission is taken back with the override: left behind, it hands any
+            # tab the real position. Grants are browser-wide, so the other spaces' are
+            # put back afterwards.
+            problem = await reset_permissions(page)
+            if not problem:
+                for other in granted.values():
+                    problem = problem or await grant_geolocation(page, sorted(other))
+            if problem:
+                failed.append(f"Browser.resetPermissions: {problem}")
+        for tab in mine:
             tabs_seen.add(id(tab))
             failed += await apply_emulation(tab, state)
         ctx.audit.record("set_emulation", {k: v for k, v in state.items()})

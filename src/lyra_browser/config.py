@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .origin import Origin, parse_origin
+from .private import private_dir
 
 # Which agent harness is on the other end of the wire. It decides defaults
 # only — where data and captures go, whether a window is expected, and how
@@ -839,6 +840,7 @@ class Config:
         return candidates
 
     def ensure_dirs(self) -> None:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
-        self.capture_dir.mkdir(parents=True, exist_ok=True)
+        # Owner-only (private.py): what lands here came from the person's browser.
+        private_dir(self.data_dir)
+        private_dir(self.profile_dir)
+        private_dir(self.capture_dir)
