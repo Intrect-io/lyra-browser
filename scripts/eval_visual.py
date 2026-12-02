@@ -527,7 +527,7 @@ async def measure(args: argparse.Namespace) -> int:
     rate = sum(e["success"] for e in episodes) / len(episodes)
     record = {
         "date": datetime.now(UTC).strftime("%Y-%m-%d"),
-        "lyra_commit": _commit(),
+        "lyra_commit": args.commit or _commit(),
         "chrome_version": _chrome_version(),
         "brain": args.brain,
         "model": args.model or model_seen or "default",
@@ -575,6 +575,12 @@ def main() -> int:
     parser.add_argument("--suite", choices=sorted(SUITES), default="v1")
     parser.add_argument("--tasks", default="", help="comma-separated subset")
     parser.add_argument("--out", default="")
+    parser.add_argument(
+        "--commit",
+        default="",
+        help="the lyra commit to record (an A/B arm run from an export with no .git); "
+        "default: this checkout's HEAD",
+    )
     parser.add_argument(
         "--server-env",
         action="append",
