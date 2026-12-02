@@ -153,8 +153,13 @@ class _Builder:
             ask_boxes: list[dict] = []
             for node, role in boxed:
                 backend = node["backendDOMNodeId"]
-                if doc.has(backend):
+                if doc.laid_out(backend):
                     box_of[id(node)] = doc.box(backend)
+                elif doc.has(backend):
+                    # In the document but with no layout object of its own: a box with
+                    # `display: contents` (MDN's table cells), whose quads are its
+                    # children's. DOM.getContentQuads gives those; the snapshot cannot.
+                    ask_boxes.append(node)
                 elif role == "generic":
                     # A user-agent shadow node (a text field's inner editor): the snapshot
                     # leaves those out. Nothing lists a generic; it takes its host's box so
@@ -195,6 +200,15 @@ class _Builder:
             if role == "iframe" and backend:
                 lines.extend(await self._child_frame(frame, backend, depth + 1))
         return lines
+
+    def close(self) -> None:
+        """Settle the layout requests: one a failed accessibility read never awaited is
+        cancelled, and an error nobody read is read here, not logged as lost."""
+        for future in self._layouts.values():
+            if not future.done():
+                future.cancel()
+            elif not future.cancelled():
+                future.exception()
 
     def _layout_of(self, session: str) -> asyncio.Future:
         """The session's layout snapshot, requested once per read."""
@@ -321,6 +335,10 @@ class _Document:
     def has(self, backend: int) -> bool:
         return backend in self._index
 
+    def laid_out(self, backend: int) -> bool:
+        index = self._index.get(backend)
+        return index is not None and index in self._bounds
+
     def box(self, backend: int) -> tuple[float, float, float, float] | None:
         """The node's box in its frame's viewport (CSS px), as ``DOM.getContentQuads`` gave
         it: the snapshot's bounds are in document coordinates, so the scroll comes off."""
@@ -386,7 +404,10 @@ async def aria_snapshot(
     """The snapshot of ``root_backend``'s subtree; with ``refs``, the page's new ref table."""
     builder = _Builder(page, refs=refs, boxes=boxes, depth=depth)
     with _collector_paused():
-        lines = await builder.frame(frame, root_backend, "", 0)
+        try:
+            lines = await builder.frame(frame, root_backend, "", 0)
+        finally:
+            builder.close()
     if refs:
         page._refs = builder.table
     return "\n".join(lines)

@@ -7,6 +7,7 @@ how a snapshot reply is read, what falls back to a per-node call, and the collec
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
 
@@ -260,3 +261,40 @@ def test_replies_parse_the_same_whatever_their_size(size):
     message = json.dumps({"id": 1, "result": {"pad": "x" * size}})
     assert connection._loads(message) == json.loads(message)
     assert gc.isenabled()
+
+
+async def test_a_node_in_the_document_without_a_layout_object_is_asked_per_node():
+    dom = _dom_snapshot(scroll_y=0)
+    doc = dom["documents"][1]
+    # The button (index 2) loses its layout entry, as a `display: contents` box does.
+    doc["layout"] = {
+        "nodeIndex": [i for i in doc["layout"]["nodeIndex"] if i != 2],
+        "bounds": [
+            b
+            for i, b in zip(doc["layout"]["nodeIndex"], doc["layout"]["bounds"], strict=True)
+            if i != 2
+        ],
+    }
+    page = _Page(dom)
+    raw = await snapshot.aria_snapshot(page, MAIN, None, refs=True, boxes=True)
+    assert '- button "Save" [disabled] [ref=e2] [box=8,40,20,10]' in raw.splitlines()
+    asked = sorted(p["backendNodeId"] for m, p in page.sent if m == "DOM.getContentQuads")
+    assert asked == [11, 98]
+
+
+async def test_a_failed_accessibility_read_leaves_no_layout_request_behind():
+    class Failing(_Page):
+        async def _send_on(self, session, method, params=None, **kw):
+            if method == "Accessibility.getFullAXTree":
+                raise ProtocolError(method, "gone")
+            if method == "DOMSnapshot.captureSnapshot":
+                await asyncio.sleep(10)
+            return await super()._send_on(session, method, params, **kw)
+
+    page = Failing(_dom_snapshot())
+    builder = snapshot._Builder(page, refs=True, boxes=True, depth=None)
+    assert await builder.frame(MAIN, None, "", 0) == []
+    pending = list(builder._layouts.values())
+    builder.close()
+    await asyncio.sleep(0)
+    assert pending and all(f.cancelled() for f in pending)

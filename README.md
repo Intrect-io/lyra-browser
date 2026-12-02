@@ -1625,8 +1625,22 @@ taking turns, so host load hits both. Headless, Chrome 157.0.8103.38, 2026-12-02
   same before and after: the same lines, refs and in-view order.
 - **What is left is mostly Chrome's.** On the 6,050-element page the accessibility tree is a
   12 MB reply that takes about 0.65 s to arrive, and the DOM snapshot about 0.1 s more.
-- **One box changed, on purpose.** A link that wraps over several lines now has the box of
-  its whole extent, as Playwright gives it. Before, it had the box of its first line only.
+- **Some boxes changed, towards Playwright's.** An inline element's box is now its border
+  box, padding included, and a link that wraps over several lines gets its whole extent.
+  Before, it got its text's quad, and for a wrapped link only the first line's. Measured on
+  2026-12-02 against Playwright on the same live pages:
+  - MDN's `<a>` page: all 48 changed boxes are nearer Playwright's, and 45 equal it.
+  - github.com/python/cpython: all 17 equal it.
+  - Wikipedia's Python article: 900 of 1,017 are nearer. Most of the rest are wrapped
+    links, which Playwright measures differently again.
+
+  No element lost or gained a ref. A box that has no layout object of its own, such as a
+  `display: contents` table cell, is still measured one element at a time. So is a control
+  inside a user-agent shadow root.
+- **Real pages are faster too.** Wikipedia's Python article went from 1.09 s to 0.88 s and
+  Hacker News from 0.46 s to 0.14 s. A loopback article of 3,000 paragraphs and few links
+  took the same time (1.1 s): there, nearly all the work was always Chrome's accessibility
+  tree.
 
 The repo's own gates run on it with `LYRA_BROWSER_DRIVER=native python
 scripts/verify_<gate>_e2e.py`, or with `--driver native` where a gate has that flag.
