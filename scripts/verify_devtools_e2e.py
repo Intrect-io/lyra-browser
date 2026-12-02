@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -364,11 +365,18 @@ async def async_main(drivers: list[str], headless: bool) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--drivers", default="native,playwright")
-    parser.add_argument("--headful", action="store_true", help="open a window (xvfb-run -a)")
+    # LYRA_BROWSER_DRIVER pins one driver, as it does for every other gate.
+    parser.add_argument(
+        "--drivers", default=os.environ.get("LYRA_BROWSER_DRIVER") or "native,playwright"
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--headful", action="store_true", help="open a window (xvfb-run -a)")
+    # The other gates' spelling of the same choice.
+    group.add_argument("--headful-only", action="store_true", help="same as --headful")
+    group.add_argument("--headless-only", action="store_true", help="the default")
     args = parser.parse_args()
     drivers = [d.strip() for d in args.drivers.split(",") if d.strip()]
-    asyncio.run(async_main(drivers, headless=not args.headful))
+    asyncio.run(async_main(drivers, headless=not (args.headful or args.headful_only)))
     return 0
 
 

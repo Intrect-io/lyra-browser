@@ -7,11 +7,27 @@ acts inside a session sharing the user's logins.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+# The run_steps batch the current call is a step of, if any: ``{"id", "index"}``.
+_BATCH: ContextVar[dict | None] = ContextVar("lyra_audit_batch", default=None)
+
+
+@contextlib.contextmanager
+def in_batch(batch_id: str, index: int) -> Iterator[None]:
+    """Mark every audit entry written inside as step ``index`` of batch ``batch_id``."""
+    token = _BATCH.set({"id": batch_id, "index": index})
+    try:
+        yield
+    finally:
+        _BATCH.reset(token)
 
 
 class AuditLog:
@@ -20,6 +36,8 @@ class AuditLog:
         # Each record is also written, unprefixed, as one JSON line on stderr —
         # for hosts whose disk is ephemeral but whose stderr is collected.
         self._mirror_stderr = mirror_stderr
+        # The space a row belongs to (see spaces.Space.tag); set by ServerContext.
+        self.space_tag: Callable[[], str | None] | None = None
 
     def record(
         self,
@@ -48,6 +66,16 @@ class AuditLog:
             entry["origin"] = origin
         if initiator is not None:
             entry["initiator"] = initiator
+        if (batch := _BATCH.get()) is not None:
+            entry["batch"] = dict(batch)
+        # A row that names its own space (the guard's verdict, attributed by the tab the
+        # request came from) is that space's. The caller's space is only the fallback: the
+        # guard runs in a task whose context is that of whoever started the browser.
+        own = args.get("space") if isinstance(args, dict) else None
+        if isinstance(own, str) and own:
+            entry["space"] = own
+        elif self.space_tag is not None and (space := self.space_tag()) is not None:
+            entry["space"] = space
         line = json.dumps(entry, ensure_ascii=False)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,11 +98,23 @@ _SENSITIVE_KEYS = {"password", "secret", "token", "value", "post_data"}
 
 
 def _redact(args: dict[str, Any]) -> dict[str, Any]:
-    """Redact values that may carry credentials typed into form fields."""
+    """Redact values that may carry credentials typed into form fields.
+
+    At any depth: ``run_steps`` carries each step's own arguments in a list, and a value
+    typed in a step is as private as one typed in its own call.
+    """
     out: dict[str, Any] = {}
     for key, val in args.items():
         if key.lower() in _SENSITIVE_KEYS and isinstance(val, str):
             out[key] = f"<redacted:{len(val)} chars>"
         else:
-            out[key] = val
+            out[key] = _redact_nested(val)
     return out
+
+
+def _redact_nested(val: Any) -> Any:
+    if isinstance(val, dict):
+        return _redact(val)
+    if isinstance(val, list | tuple):
+        return [_redact_nested(item) for item in val]
+    return val

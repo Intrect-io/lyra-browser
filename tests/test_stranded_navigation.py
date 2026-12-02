@@ -61,11 +61,12 @@ async def test_a_driver_timeout_after_a_refusal_is_answered_as_the_refusal(
     assert (last["tool"], last["status"]) == (tool, "blocked_by_policy")
 
 
-@EVERY_CALL
+@pytest.mark.parametrize(("tool", "method", "args"), CALLS[1:])
 async def test_a_timeout_nobody_caused_is_still_an_error(
     make_ctx, tools_of, page, tool, method, args
 ):
-    """No refusal, so the site was slow or gone: the caller has to hear that as it is."""
+    """No refusal, so the site was slow or gone: the caller has to hear that as it is.
+    (navigate answers its own timeout as an envelope: tests/test_pending.py.)"""
     ctx = make_ctx()
 
     async def slow(*_args, **_kwargs):
@@ -111,7 +112,7 @@ async def test_a_refusal_that_lets_the_load_finish_is_not_an_error(make_ctx, too
     """A refused form post in a frame, say: the page still loads, so the call is still ok."""
     ctx = make_ctx()
 
-    async def refuse_then_finish(url, wait_until=None):
+    async def refuse_then_finish(url, wait_until=None, timeout=None):
         ctx.guard.refusals += 1
         await asyncio.sleep(0.1)
         page.url = url
@@ -131,7 +132,7 @@ async def test_a_slow_load_is_left_alone_when_nothing_was_refused(
     ctx = make_ctx()
     ctx.guard.refusals = 3  # refused earlier, in another call: only a new one counts
 
-    async def slow_but_fine(url, wait_until=None):
+    async def slow_but_fine(url, wait_until=None, timeout=None):
         await asyncio.sleep(0.4)  # longer than the grace
         page.url = url
 

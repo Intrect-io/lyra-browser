@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urldefrag
@@ -53,6 +53,7 @@ from .audit import AuditLog
 from .config import Config, parse_trusted_origins
 from .origin import Origin, loggable_url, parse_origin
 from .permission import Capability, PermissionStore
+from .spaces import CALLER, tag_for
 
 # Methods that change something on the far end. A navigation carrying a body is
 # a submission whatever its method says.
@@ -81,6 +82,8 @@ _REFUSAL_POLL_S = 0.05
 
 # How long the cancellation of a refused redirect hop may take before it is given up on.
 _STOP_BUDGET_S = 2.0
+# _judge's default: the holder's key (spaces off), as distinct from None (nobody's).
+_HOLDER: Any = object()
 
 # A refused redirect's destination is shown to a model; a hostname is at most this long.
 _MAX_ORIGIN_CHARS = 120
@@ -205,6 +208,24 @@ async def wait_unless_refused(
         if not task.done():
             task.cancel()
             task.add_done_callback(_drain)
+
+
+async def stop_loading(page: Any) -> None:
+    """Stop whatever the page's main frame is loading, leaving its document standing.
+
+    A CDP ``Page.stopLoading`` on a session opened for the purpose and detached after.
+    ``window.stop()`` cannot do it: the page's own context does not answer while a
+    main-frame navigation is pending (measured), which is exactly when this is needed.
+    Raises when the session cannot be opened or the command fails or takes too long.
+    """
+    session = await asyncio.wait_for(page.context.new_cdp_session(page), _STOP_BUDGET_S)
+    try:
+        await asyncio.wait_for(session.send("Page.stopLoading"), _STOP_BUDGET_S)
+    finally:
+        try:
+            await session.detach()
+        except Exception:  # noqa: BLE001 — the target may be gone already
+            pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,21 +425,67 @@ class NavigationGuard:
         self._mode: Mode = mode or config.enforcement_mode  # type: ignore[assignment]
         # Set by the tools, which know the live session. The handler cannot ask.
         self.session_key = "default"
-        self.refusals = 0
-        """How many navigations this guard has turned away.
+        self._refusals = 0
+        self._refused_hop = ""
+        # Spaces on (see spaces.py): ``key_of`` names the session that owns the page a
+        # request came from — None when no space does — and replaces ``session_key``;
+        # ``target_attached`` is told of every new target so it can inherit an owner.
+        # Refusals are then counted per space, so one space never reads another's.
+        self.key_of: Callable[[Any], str | None] | None = None
+        self.target_attached: Callable[[str, str | None], Any] | None = None
+        # Spaces on: the takeover and user-turn state of a session's space.
+        self.collab_of: Callable[[str | None], CollaborationState | None] | None = None
+        self._refusals_by: dict[str, int] = {}
+        self._hop_by: dict[str, str] = {}
+        self._pending: set[asyncio.Future] = set()
+
+    @property
+    def refusals(self) -> int:
+        """How many navigations this guard has turned away (with spaces on: the calling space's).
 
         A tool that started a navigation itself only sees a generic aborted
         request, so it compares this before and after: a change means the
         refusal was ours, and an unchanged count means the navigation failed
         for its own reasons and the error belongs to the caller.
         """
-        self.refused_hop = ""
+        if self.key_of is not None:
+            return self._refusals_by.get(CALLER.get() or "", 0)
+        return self._refusals
+
+    @refusals.setter
+    def refusals(self, value: int) -> None:
+        if self.key_of is not None:
+            self._refusals_by[CALLER.get() or ""] = value
+        else:
+            self._refusals = value
+
+    @property
+    def refused_hop(self) -> str:
         """The origin the last refusal was a redirect to, empty when it was not a redirect.
 
         A tool that reports a refusal reads it right after the count rises: the agent asked
         for one URL and was turned away from another, which only this can name.
         """
-        self._pending: set[asyncio.Future] = set()
+        if self.key_of is not None:
+            return self._hop_by.get(CALLER.get() or "", "")
+        return self._refused_hop
+
+    @refused_hop.setter
+    def refused_hop(self, value: str) -> None:
+        if self.key_of is not None:
+            self._hop_by[CALLER.get() or ""] = value
+        else:
+            self._refused_hop = value
+
+    def _key_for(self, request: Any) -> str | None:
+        """Whose grants judge ``request``: the owner of its page (spaces on), else the
+        holder's. None means nobody's — the request is judged against no grants."""
+        if self.key_of is None:
+            return self.session_key
+        try:
+            return self.key_of(request)
+        except Exception:  # noqa: BLE001 — unattributable is nobody's, never someone's
+            return None
 
     @property
     def mode(self) -> Mode:
@@ -435,7 +502,7 @@ class NavigationGuard:
         request answers it in the same turn of the event loop.
         """
         intent = classify(request)
-        return intent is None or self._judge(intent)
+        return intent is None or self._judge(intent, self._key_for(request))
 
     def verdict_on_error(self, exc: Exception) -> bool:
         """What happens to a request the guard failed to judge: let through only when observing.
@@ -461,7 +528,7 @@ class NavigationGuard:
         except Exception as exc:  # noqa: BLE001 — a broken guard must not open the gate
             await self._fail_closed(route, exc)
 
-    def _judge(self, intent: Intent) -> bool:
+    def _judge(self, intent: Intent, key: str | None = _HOLDER) -> bool:
         """Judge one navigation: record it, spend what it spends, say whether it may go on.
 
         Everything that judges a navigation comes through here — the route (a first
@@ -470,24 +537,40 @@ class NavigationGuard:
         about what a navigation costs. ``False`` only in enforce mode, and then it is
         counted in ``refusals``.
         """
-        driver = self._collab.user_driving if self._collab is not None else ""
+        if key is _HOLDER:
+            key = self.session_key
+        if key is None:
+            # Spaces on, and no space owns the page this came from: a tab the user opened,
+            # or one a page opened with no opener. Nobody's grants cover it — not even
+            # an operator's trusted list, which only ever lets a *space* arrive.
+            self._record(
+                intent,
+                False,
+                status="unattributed" if self._mode != "observe" else "would_deny",
+                key=None,
+            )
+            return self._refuse(intent, None)
+        # The user's turn is the space's that handed over (spaces on: the owner of the tab
+        # the request came from), and waves through that space's tabs alone.
+        collab = self.collab_of(key) if self.collab_of is not None else self._collab
+        driver = collab.user_driving if collab is not None else ""
         if driver:
             # The user is driving. Grants record what the *agent* may do; measuring a
             # person against them refuses them their own browser, during the very
             # sign-ins, CAPTCHAs and payments the agent hands over. The trail says who.
-            self._record(intent, True, status="user_driven", reason=driver)
+            self._record(intent, True, status="user_driven", reason=driver, key=key)
             return True
         allowed = self._perms.check(
-            self.session_key,
+            key,
             intent.subject,
             intent.capability,
             intent.initiator,
             intent.url,
         )
-        trusted = "" if allowed else self._trusted_arrival(intent)
+        trusted = "" if allowed else self._trusted_arrival(intent, key)
         if trusted:
             allowed = self._perms.check(
-                self.session_key,
+                key,
                 intent.subject,
                 intent.capability,
                 intent.initiator,
@@ -498,7 +581,7 @@ class NavigationGuard:
             # condition, or a mode that blocks without spending turns every
             # single-use approval into an unlimited one.
             self._perms.consume(
-                self.session_key,
+                key,
                 intent.subject,
                 intent.capability,
                 intent.initiator,
@@ -512,16 +595,24 @@ class NavigationGuard:
             )
         else:
             reason = ""
-        self._record(intent, allowed, reason=reason)
-        if allowed or self._mode == "observe":
+        self._record(intent, allowed, reason=reason, key=key)
+        if allowed:
             return True
-        self.refusals += 1
-        self.refused_hop = (
-            intent.target.describe()[:_MAX_ORIGIN_CHARS] if intent.redirect_from else ""
-        )
+        return self._refuse(intent, key)
+
+    def _refuse(self, intent: Intent, key: str | None) -> bool:
+        """Count a refusal for ``key``'s space (or the holder's) — or, observing, let it go."""
+        if self._mode == "observe":
+            return True
+        hop = intent.target.describe()[:_MAX_ORIGIN_CHARS] if intent.redirect_from else ""
+        self._refusals += 1
+        self._refused_hop = hop
+        if key is not None:
+            self._refusals_by[key] = self._refusals_by.get(key, 0) + 1
+            self._hop_by[key] = hop
         return False
 
-    def _trusted_arrival(self, intent: Intent) -> str:
+    def _trusted_arrival(self, intent: Intent, key: str) -> str:
         """Mint the lease the operator's trusted list already answers, and name the entry.
 
         The list pre-approves *arriving* on a site, so it has to hold wherever the browser
@@ -541,18 +632,23 @@ class NavigationGuard:
             # No list to match: nobody could be asked about the hop, and every site is
             # arrivable. The lease is minted all the same, so the trail shows it.
             self._perms.grant(
-                self.session_key, intent.subject, Capability.NAVIGATE, intent.initiator, intent.url
+                key, intent.subject, Capability.NAVIGATE, intent.initiator, intent.url
             )
             return _AUTONOMOUS_ARRIVAL
         entry = parse_trusted_origins(self._config.trusted_origins).entry_for(intent.subject)
         if entry is None:
             return ""
-        self._perms.grant(
-            self.session_key, intent.subject, Capability.NAVIGATE, intent.initiator, intent.url
-        )
+        self._perms.grant(key, intent.subject, Capability.NAVIGATE, intent.initiator, intent.url)
         return entry
 
-    def _record(self, intent: Intent, allowed: bool, status: str = "", reason: str = "") -> None:
+    def _record(
+        self,
+        intent: Intent,
+        allowed: bool,
+        status: str = "",
+        reason: str = "",
+        key: Any = _HOLDER,
+    ) -> None:
         if not status:
             if allowed:
                 status = "allowed"
@@ -573,6 +669,9 @@ class NavigationGuard:
             args["redirect_from"] = loggable_url(intent.redirect_from)
         if reason:
             args["reason"] = reason
+        if self.key_of is not None and key is not _HOLDER:
+            # Spaces on: whose tab the request came from (a label, never the session id).
+            args["space"] = tag_for(key) if key is not None else "(none)"
         self._audit.record(
             "navigation",
             args,
@@ -705,11 +804,4 @@ class NavigationGuard:
 
     @staticmethod
     async def _send_stop(page: Any) -> None:
-        session = await asyncio.wait_for(page.context.new_cdp_session(page), _STOP_BUDGET_S)
-        try:
-            await asyncio.wait_for(session.send("Page.stopLoading"), _STOP_BUDGET_S)
-        finally:
-            try:
-                await session.detach()
-            except Exception:  # noqa: BLE001 — the target may be gone already
-                pass
+        await stop_loading(page)

@@ -37,6 +37,7 @@ from pathlib import Path
 
 from fastmcp import FastMCP
 
+from .. import cursor, evidence
 from ..approval import TakeoverActive
 from ..context import ServerContext, acquire_page
 from ..permission import Capability
@@ -477,23 +478,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     async def read_form(
         root: str = "form", whole_page: bool = False, max_fields: int = 200
     ) -> dict:
-        """List a form's fields with their names, types, labels and options.
-
-        ``read_page`` returns rendered text, which loses everything needed to
-        address a field: a large form arrives as labels with no ``name``, and a
-        ``<select>``'s options vanish. Use this before filling a form you have
-        not seen. ``root`` is a CSS selector for the form (default: the first
-        form on the page). Hidden inputs are counted, not listed.
-
-        Set ``whole_page=true`` for controls a page attached outside the form —
-        a picker or editor dialog is often appended to the body, and a field
-        found there is still one the form will post.
-
-        Each field carries ``usable``: false means it is in the DOM but hidden or
-        disabled right now, so choosing it will fail. A form hides sections it has
-        not revealed yet — measured on KVR, a news form keeps ``event_country``
-        hidden until the Deal/Offer type is chosen. Check ``usable`` before
-        addressing a field rather than discovering it through a timeout.
+        """List a form's fields: name, type, label, options, and `usable` (false: hidden or disabled
+        right now, so setting it fails). Use it before filling a form you have not seen. `root`
+        is the form's CSS selector (default: the first form); `whole_page=true` adds controls
+        attached outside it. Also reports `submitText` and `drafts`, for save_draft and publish.
         """
         page, err = await acquire_page(ctx, claim=False)
         if err:
@@ -507,6 +495,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         return {"status": "ok", "url": page.url, **data}
 
     @mcp.tool
+    @evidence.around(ctx)
     async def select_option(
         selector: str,
         value: str = "",
@@ -515,13 +504,11 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         submits: bool = False,
         reason: str = "",
         confirm: bool = False,
+        capture: bool = False,
     ) -> dict:
-        """Choose an option in a ``<select>``, by ``value``, ``label`` or ``index``.
-
-        Give exactly one of the three. A dropdown is not a click target: this
-        sets the value and fires ``change``, which is what a page listens for.
-        Set ``submits=true`` when the choice sends the form (an ``onchange``
-        that posts) — that asks for the permission it needs.
+        """Choose an option of a `<select>` by exactly one of `value`, `label` or `index`; it sets
+        the value and fires `change`. Declare `submits=true` when the choice sends the form.
+        Reply: `visual_change`.
         """
         chosen = [
             n
@@ -577,6 +564,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return denied
         args: dict = {"selector": selector}
         async with released(ctx, bought):
+            await cursor.travel_to(ctx, page, target)
             if value:
                 args["value"] = value
                 await target.select_option(value=value)
@@ -599,17 +587,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         reason: str = "",
         confirm: bool = False,
     ) -> dict:
-        """Write into a rich-text editor — the body a form actually posts.
-
-        For CKEditor, TinyMCE and similar the visible editor is an ``iframe``
-        whose body is editable, and the ``<textarea>`` the form submits is hidden
-        and empty: ``type_text`` on that textarea does nothing. Leave ``selector``
-        empty to use the first editor on the page, or pass the editor's own
-        ``iframe`` or ``[contenteditable]`` element.
-
-        ``html=true`` writes markup (links, paragraphs, images) and syncs the
-        editor's own data when it is a CKEditor instance; otherwise the text is
-        written verbatim. Set ``submits=true`` if the write sends the form.
+        """Write `content` into a rich-text editor (CKEditor, TinyMCE, a `[contenteditable]`): the
+        body the form actually posts, which type_text on its hidden textarea cannot reach.
+        `selector` is the editor's iframe or element (default: the first editor). `html=true`
+        writes markup. Declare `submits=true` if the write sends the form.
         """
         page, err = await acquire_page(ctx)
         if err:
@@ -706,13 +687,9 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         reason: str = "",
         confirm: bool = False,
     ) -> dict:
-        """Attach one or more local files to a file picker.
-
-        This hands a file on this machine to a page, which is why it asks for its
-        own permission, once per call. ``selector`` is the ``input[type=file]``;
-        a styled picker often keeps it hidden, and that is fine — a hidden input
-        still accepts files. Missing paths are reported before anything is
-        attached, so a gated call never leaves a picker half-filled.
+        """Attach local files (`paths`) to the file input `selector` (a hidden `input[type=file]` is
+        fine). Handing a file on this machine to a page needs its own approval, once per call.
+        Missing paths are reported before anything is attached.
         """
         wanted = [Path(p) for p in paths if p]
         missing = [str(p) for p in wanted if not p.is_file()]
@@ -777,18 +754,9 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def read_draft(max_chars: int = 400) -> dict:
-        """Collect what a form is about to publish, for a human to approve.
-
-        Approving an item means reading the whole of it, and on a real form that
-        means looking in several places at once: the visible fields, the rich-text
-        body (a separate document ``read_page`` never shows), the attachment slots,
-        and whether the item is currently a draft or already public. This gathers
-        all of it into one answer so the approval request can carry the actual
-        content rather than a description of it.
-
-        Nothing is changed or sent — this is a read, so it needs no approval.
-        Fields carry ``usable``; one that is false is hidden or disabled in the
-        page right now and must be revealed before it can be set.
+        """Gather what a form is about to publish, for a human to approve: the visible fields, the
+        rich-text body, the attachment slots, and whether the item is a draft or already public.
+        A read: nothing is changed or sent, no approval needed.
         """
         page, err = await acquire_page(ctx, claim=False)
         if err:
@@ -803,25 +771,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def save_draft(submit: str = "", reason: str = "", confirm: bool = False) -> dict:
-        """Save the item without showing it to anyone — the safe way to send a form.
-
-        A site with no separate "save draft" button means every form POST is the
-        one that could publish, so the difference has to be read off the page
-        rather than chosen by the caller. This sends the form only after
-        confirming the publish control is still on its private setting, and
-        refuses if it is not — so it cannot be used to publish, and a page left
-        armed by anything else will not slip out through it.
-
-        Measured on KVR: a new news item opens with ``is_draft=1`` and posting the
-        form then saves it privately.
-
-        ``submit`` names the control that sends the form — ``read_form`` reports it
-        in ``submitText`` (``Submit`` on a news item, ``Add`` on a product). This
-        asks for ``SUBMIT`` but never for ``PUBLISH``: saving is an ordinary
-        request, and keeping the two apart is what lets an operator write and keep
-        an item without ever approving a release.
-
-        Use ``publish`` instead when the item should go out to an audience.
+        """Send the form only while its publish control is still on its private setting, so the item
+        is saved without going public; it refuses otherwise. `submit` is the control that sends
+        the form (`submitText` from read_form). It asks for SUBMIT, never for PUBLISH. Use
+        publish when the item should go out.
         """
         if not submit.strip():
             return {
@@ -915,31 +868,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     async def publish(
         selector: str, submit: str = "", reason: str = "", confirm: bool = False
     ) -> dict:
-        """Make a draft public — the one action that sends content to an audience.
-
-        Kept apart from every other tool so that writing a draft can never publish
-        it: this asks for ``PUBLISH``, which is single-use and implied by nothing,
-        and it is the only tool that buys it.
-
-        A site splits this across two controls and means neither of them alone.
-        Measured on KVR: the publish radio (``input[name=is_draft][value='0']`` on
-        a news item, ``input[name=is_live][value='1']`` on a product) only arms the
-        form — the item travels on the form's own Submit. Switching the radio and
-        stopping would leave the page primed to publish on someone else's next
-        click, which is worse than not switching it at all. So give both:
-
-        * ``selector`` — the control that carries the item live, from
-          ``read_form``'s ``drafts`` list.
-        * ``submit`` — the control that sends the form. **Required**: ``read_form``
-          reports the candidates in ``submitText``, and on KVR they are one button
-          (``Submit`` on a news item, ``Add`` on a product). This is the request
-          that actually publicises the item, so nothing else in this tool surface
-          may send a form whose publish control is set.
-
-        Call this only when a human has approved the exact item. Show them what
-        will go public and get their answer first; the approval prompt this raises
-        is the second gate, not the first. Afterwards ``read_form`` reads back the
-        state the page actually reached.
+        """Make a draft public: the one tool that sends content to an audience. It asks for PUBLISH,
+        which is single-use, implied by nothing, and bought by no other tool. Call it only once a
+        human has approved this exact item (show it first, e.g. with read_draft). `selector` is
+        the control that sets the item live (from read_form's `drafts`); `submit` is the control
+        that sends the form (`submitText`). Both are required, since the switch alone only arms
+        the form. Afterwards read_form reads back the state the page reached.
         """
         if not submit.strip():
             return {

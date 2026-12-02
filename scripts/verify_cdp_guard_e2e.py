@@ -793,10 +793,12 @@ async def section_wire(env: Env) -> None:
                 expect("--remote-debugging-port=0" in cmd, "chrome has the debugging port", cmd)
                 native = r.ctx.session.active_driver == "native"
                 if native:
-                    # Native drives Chrome over the debugging port too: there is no pipe.
+                    # Native drives Chrome over the debugging port too. Its pipe only ties
+                    # the browser's life to the server's (native/launcher.py): nothing is
+                    # sent on it, and it is there on POSIX only.
                     expect(
-                        "--remote-debugging-pipe" not in cmd,
-                        "native shares the debugging port and opens no pipe",
+                        ("--remote-debugging-pipe" in cmd) is (os.name == "posix"),
+                        "native shares the debugging port; its pipe is only a lifeline",
                         cmd,
                     )
                 else:

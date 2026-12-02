@@ -21,6 +21,20 @@ Two deliberate differences from Playwright:
   Playwright's pipe, so ``cdp_guard`` and this driver can share it. The launcher is the
   one reader of that file (it deletes it), and hands the endpoint to both.
 
+Playwright's pipe did one more thing the port does not: it tied the browser's life to
+the server's. A Chrome started with only a port outlives a server that exits without
+closing it (a crash, a kill, a client hanging up): the whole browser keeps running on the
+profile, and with it Chrome's two ``chrome_crashpad_handler`` processes (measured, Chrome
+157 on Linux: after the server's SIGKILL, 15 browser processes and the handler were still
+alive 5 s later). So on POSIX the launcher also passes ``--remote-debugging-pipe`` and
+keeps the pipe's write end, which nothing writes to (every command goes over the port).
+When the server's process ends, however it ends, the kernel closes that end, Chrome reads
+end-of-file and shuts down as for ``Browser.close``, and its crash handlers go with it
+(measured: none left after 5 s). ``--remote-debugging-pipe`` expects the pipe on
+descriptors 3 and 4. A short ``python -c`` step puts it there and ``exec``s the browser
+(same pid, same session): not a ``preexec_fn``, which is unsafe in a process with
+threads, and not ``/bin/sh``, whose dash cannot name a descriptor above 9.
+
 Error messages keep the substrings ``session`` reads: ``is not found`` (try the next
 browser), ``profile is already in use`` (the profile is taken; see
 ``_HELD_PROFILE_MARKERS`` for how that is recognised).
@@ -94,6 +108,19 @@ HEADLESS_SWITCHES: tuple[str, ...] = (
 )
 NO_SANDBOX = "--no-sandbox"
 DEBUGGING_PORT = "--remote-debugging-port=0"
+# The lifeline (module docstring): Chrome reads descriptor 3 and writes descriptor 4.
+DEBUGGING_PIPE = "--remote-debugging-pipe"
+_LIFELINE = sys.platform != "win32"
+# Run as ``python -I -S -c _PLACE_PIPE r w browser args...``.
+_PLACE_PIPE = (
+    "import os, sys\n"
+    "r, w = int(sys.argv[1]), int(sys.argv[2])\n"
+    "os.dup2(r, 3)\n"
+    "os.dup2(w, 4)\n"
+    "os.close(r)\n"
+    "os.close(w)\n"
+    "os.execv(sys.argv[3], sys.argv[3:])\n"
+)
 
 START_TIMEOUT_S = 30.0
 _OUTPUT_LINES = 40
@@ -218,6 +245,9 @@ class BrowserProcess:
     endpoint: tuple[int, str] = field(repr=False)
     output: deque = field(default_factory=lambda: deque(maxlen=_OUTPUT_LINES), repr=False)
     _drain: asyncio.Task | None = field(default=None, repr=False)
+    # Our ends of the lifeline: the end Chrome reads (closing it ends the browser) and the
+    # end it would write to (kept open so a write could never fail; nothing is sent).
+    lifeline: tuple[int, ...] = field(default=(), repr=False)
 
     @property
     def pid(self) -> int:
@@ -244,6 +274,8 @@ class BrowserProcess:
         self.kill()
         with contextlib.suppress(Exception):
             await asyncio.wait_for(self.process.wait(), 10)
+        _close_fds(self.lifeline)
+        self.lifeline = ()
         if self._drain is not None:
             self._drain.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -278,6 +310,53 @@ def _names_a_held_profile(output: str) -> bool:
     return any(marker in lowered for marker in _HELD_PROFILE_MARKERS)
 
 
+def _close_fds(fds: tuple[int, ...]) -> None:
+    for fd in fds:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def _above_four(fd: int) -> int:
+    """``fd`` moved to a descriptor above 4 (close-on-exec, as ``os.pipe`` makes them)."""
+    import fcntl  # POSIX only, as the lifeline is
+
+    moved = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 5)
+    os.close(fd)
+    return moved
+
+
+_Fds = tuple[int, ...]
+
+
+def _command(executable: str, args: list[str]) -> tuple[list[str], _Fds, _Fds]:
+    """The command that starts the browser, the descriptors it inherits, and ours to keep.
+
+    With a lifeline (module docstring) the browser is started through ``_PLACE_PIPE``,
+    which moves the pipe onto descriptors 3 and 4 and ``exec``s it, so the process is the
+    browser itself (same pid, same session). Without one, the browser is started as is.
+    """
+    if not _LIFELINE:
+        return [executable, *args], (), ()
+    to_chrome_r, to_chrome_w = os.pipe()
+    from_chrome_r, from_chrome_w = os.pipe()
+    # The browser's ends go above 4 first: were one of them 3 or 4 already, placing the
+    # other would overwrite it.
+    to_chrome_r, from_chrome_w = _above_four(to_chrome_r), _above_four(from_chrome_w)
+    command = [
+        sys.executable,
+        "-I",
+        "-S",
+        "-c",
+        _PLACE_PIPE,
+        str(to_chrome_r),
+        str(from_chrome_w),
+        executable,
+        DEBUGGING_PIPE,
+        *args,
+    ]
+    return command, (to_chrome_r, from_chrome_w), (to_chrome_w, from_chrome_r)
+
+
 async def launch(options: dict, *, timeout: float = START_TIMEOUT_S) -> BrowserProcess:
     """Start the browser ``options`` describe and wait for its debugging endpoint.
 
@@ -288,10 +367,11 @@ async def launch(options: dict, *, timeout: float = START_TIMEOUT_S) -> BrowserP
     """
     executable = find_executable(options.get("channel"))
     output: deque = deque(maxlen=_OUTPUT_LINES)
+    command, inherited, kept = _command(executable, build_args(options))
     try:
         process = await asyncio.create_subprocess_exec(
-            executable,
-            *build_args(options),
+            *command,
+            pass_fds=inherited,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -301,7 +381,11 @@ async def launch(options: dict, *, timeout: float = START_TIMEOUT_S) -> BrowserP
             env=options.get("env"),
         )
     except OSError as exc:
+        _close_fds(kept)
         raise Error(f"Failed to launch the browser process: {exc.strerror or exc}") from None
+    finally:
+        # The browser has its copies (or never started); ours would keep its ends open.
+        _close_fds(inherited)
     drain = asyncio.create_task(_drain(process.stdout, output))
     endpoint_task = asyncio.create_task(read_endpoint(Path(options["user_data_dir"]), timeout))
     exit_task = asyncio.create_task(process.wait())
@@ -310,7 +394,7 @@ async def launch(options: dict, *, timeout: float = START_TIMEOUT_S) -> BrowserP
             {endpoint_task, exit_task}, return_when=asyncio.FIRST_COMPLETED
         )
         if endpoint_task in done and endpoint_task.exception() is None:
-            return BrowserProcess(process, endpoint_task.result(), output, drain)
+            return BrowserProcess(process, endpoint_task.result(), output, drain, kept)
         if exit_task in done:
             # Let the last lines arrive; "Opening in existing browser session." is one.
             with contextlib.suppress(Exception):
@@ -331,6 +415,7 @@ async def launch(options: dict, *, timeout: float = START_TIMEOUT_S) -> BrowserP
                 process.send_signal(_KILL)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(process.wait(), 10)
+        _close_fds(kept)
         drain.cancel()
         raise
     finally:

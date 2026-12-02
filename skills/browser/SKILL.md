@@ -40,6 +40,10 @@ plain fetching is cheaper.
 - `session_conflict`: another Claude Code session, or another MCP client on
   this machine, holds the browser. Say so; it is handed on when that session
   closes it or has been idle for a while (15 minutes by default).
+- `not_your_tab`: the server runs with spaces (`LYRA_BROWSER_SPACES=1`), so
+  other sessions share this browser, each in a space of its own; that tab is
+  another session's or the user's. Use your own tabs (`tabs` lists only
+  those). Cookies and logins are shared; approvals and hand-offs are not.
 - `open_browser` reporting `profile: "instance"`: a second server is already
   on the shared profile, so this one got a private, empty profile without the
   user's logins. Tell the user before doing anything that needs a login.
@@ -65,6 +69,12 @@ you need to crop or reuse it, and Claude Code keeps a copy in the session's
 tool-results directory. `read_page` is cheaper than a picture: take one for
 layout, charts, images, or a CAPTCHA to hand off.
 
+To check a change: `screenshot(name="before")`, act (or reload), then
+`screenshot(compare_to="before")` outlines what changed. `screenshot(region=[x, y, w, h])`
+zooms on pixels of the last screenshot (small text, a chart, a pixel-level fault), and
+action replies give `visual_change.region_px` ready for it. `inspect_layout` names low
+contrast, clipped and covered text from the computed styles, for what a picture blurs.
+
 ## Addressing elements
 
 `read_page(mode="tree")` prints one actionable element per line, for example
@@ -76,6 +86,31 @@ changes, or when a selector reports `not_found`. If the tree says `refs` is
 false, use `role=link[name="..."]` or `text=...` selectors. For a long page,
 `read_page(selector=...)` reads one region, and `total_chars`, `truncated` and
 `next_offset` page through the rest with `offset`.
+
+## What the tool descriptions leave short
+
+The tool descriptions state each tool's contract. The rest is in the README; these are
+the points that most often matter:
+
+- **Fail fast, then look.** `click`, `type_text` and `hover` answer `not_found`, `hidden`
+  or `disabled` within a few seconds, before anyone is asked. A `timeout` after clicking
+  may mean the click landed: read the page before clicking again.
+- **Every action reply** carries `visual_change` (`changed`, `ratio`, `region` in CSS px,
+  `region_px` in pixels of the last screenshot). When it happened, it also carries
+  `new_tab`, `dialogs` and `download`.
+- **Downloads.** An undeclared download is cancelled (`download_blocked`). Repeat the call
+  with `download=true`, which asks for one file and ends with the call.
+- **Dialogs.** Dialogs never block the page. `handle_dialog` answers only the dialog
+  raised by your very next acting call. Arm it right before that call, and again before a
+  retry.
+- **Forms.** Read a form with `read_form` before filling it, and check `usable`. A rich
+  editor body needs `set_editor`. Keep an item private with `save_draft`. `publish` takes
+  both the live control and the submit control, and only after the user approved the
+  exact item.
+- **Batches.** `run_steps` stops at the first step that is not `ok` and names it. Steps
+  after it did not run.
+- **Waiting.** `wait_for` returns `timeout` with `last_seen` instead of failing.
+  `visual_stable=true` waits for the screen to settle.
 
 ## Hygiene
 
