@@ -1600,6 +1600,48 @@ refused by name. `read_page(mode="tree")` matched Playwright's on 75 of 75 eleme
 same in-view order, and its refs reach into same-site and cross-site iframes
 (`python scripts/verify_native_parity_e2e.py`).
 
+**How fast a tree read is.** `native` builds the tree from Chrome's accessibility tree
+(`Accessibility.getFullAXTree`). Each element's box and each link's href come from one
+`DOMSnapshot.captureSnapshot` per frame, sent together with the accessibility tree. It used
+to ask for them one element at a time, which meant thousands of DevTools round trips per
+read on a long page.
+
+`python scripts/measure_tree_latency.py` measures this on loopback pages of cards. Each card
+has a heading, a link, a button and a field, under a bar of 50 links. It reads each page's
+whole tree 7 times on each driver after a warm-up, with both browsers open and the drivers
+taking turns, so host load hits both. Headless, Chrome 157.0.8103.38, 2026-12-02. Before is
+`docs/measurements/tree-latency/before.json` (lyra ba2a2737d050); after is
+`docs/measurements/tree-latency/after.json` (lyra 906256777d63). Median seconds:
+
+| tree elements | before: native / Playwright | after: native / Playwright |
+|---|---|---|
+| 450 | 0.32 / 0.12 (2.60x) | 0.12 / 0.08 (1.53x) |
+| 2,050 | 0.84 / 0.26 (3.26x) | 0.47 / 0.27 (1.77x) |
+| 6,050 | 3.39 / 1.16 (2.94x) | 1.31 / 0.73 (1.80x) |
+
+- **Compare the ratios, not the seconds across runs.** The two runs saw different host
+  load: Playwright's own reads were up to twice as slow in the before run.
+- **The tree a model reads did not change.** On every page, native's tree text hashes the
+  same before and after: the same lines, refs and in-view order.
+- **What is left is mostly Chrome's.** On the 6,050-element page the accessibility tree is a
+  12 MB reply that took about 0.65 s to arrive in a profile of the same page, and the DOM snapshot about 0.1 s more.
+- **Some boxes changed, towards Playwright's.** An inline element's box is now its border
+  box, padding included, and a link that wraps over several lines gets its whole extent.
+  Before, it got its text's quad, and for a wrapped link only the first line's. Measured on
+  2026-12-02 against Playwright on the same live pages:
+  - MDN's `<a>` page: all 48 changed boxes are nearer Playwright's, and 45 equal it.
+  - github.com/python/cpython: all 17 equal it.
+  - Wikipedia's Python article: 900 of 1,017 are nearer. Most of the rest are wrapped
+    links, which Playwright measures differently again.
+
+  No element lost or gained a ref. A box that has no layout object of its own, such as a
+  `display: contents` table cell, is still measured one element at a time. So is a control
+  inside a user-agent shadow root.
+- **Real pages are faster too.** Wikipedia's Python article went from 1.09 s to 0.88 s and
+  Hacker News from 0.46 s to 0.14 s. A loopback article of 3,000 paragraphs and few links
+  took the same time (1.1 s): there, nearly all the work was always Chrome's accessibility
+  tree.
+
 The repo's own gates run on it with `LYRA_BROWSER_DRIVER=native python
 scripts/verify_<gate>_e2e.py`, or with `--driver native` where a gate has that flag.
 Measured 2026-10-23 on macOS with Chrome 155: 11 of 13 gates pass in full (1,855 checks),
