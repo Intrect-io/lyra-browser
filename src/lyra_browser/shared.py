@@ -180,7 +180,7 @@ async def _serve(cfg: Config, paths: Paths, idle_s: float) -> None:
 
     cfg.spaces = True
     cfg.__post_init__()  # spaces take the cdp guard
-    mcp, ctx = build_server_with_context(cfg)
+    mcp, ctx = build_server_with_context(cfg, shared=True)
     held = 0
     quiet_since = time.monotonic()
 
@@ -269,7 +269,13 @@ def ensure_server(paths: Paths, server_argv: list[str]) -> None:
         )
 
 
-def _transport(paths: Paths) -> Any:
+# The header a proxy names its client in. The shared server serves every client of this
+# user and data dir at once, so what is true of one (the Claude Code plugin's hook writes
+# ``consent_override``) must be read per session, not from the server's own flags.
+CLIENT_HEADER = "x-lyra-client"
+
+
+def _transport(paths: Paths, client: str = "") -> Any:
     import httpx
     from fastmcp.client.transports import StreamableHttpTransport
 
@@ -278,7 +284,10 @@ def _transport(paths: Paths) -> Any:
         return httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=str(paths.sock)), **kwargs)
 
     return StreamableHttpTransport(
-        _URL, httpx_client_factory=client_factory, sse_read_timeout=READ_TIMEOUT_S
+        _URL,
+        headers={CLIENT_HEADER: client or "generic"},
+        httpx_client_factory=client_factory,
+        sse_read_timeout=READ_TIMEOUT_S,
     )
 
 
@@ -292,8 +301,9 @@ class _Upstream:
         ("roots", "roots"),
     )
 
-    def __init__(self, paths: Paths) -> None:
+    def __init__(self, paths: Paths, client: str = "") -> None:
         self._paths = paths
+        self._client = client
         self._templates: dict[tuple[str, ...], Any] = {}
         # Cleared while the server is being replaced (``_run_proxy``'s watcher): a call
         # that comes meanwhile waits for the new one instead of meeting a missing socket.
@@ -308,7 +318,9 @@ class _Upstream:
         template = self._templates.get(lacking)
         if template is None:
             off = {handler: None for handler in lacking}
-            template = StatefulProxyClient(_transport(self._paths), timeout=READ_TIMEOUT_S, **off)
+            template = StatefulProxyClient(
+                _transport(self._paths, self._client), timeout=READ_TIMEOUT_S, **off
+            )
             self._templates[lacking] = template
         return template
 
@@ -344,23 +356,23 @@ def _hold_lifeline(paths: Paths) -> socket.socket:
     return life
 
 
-async def _instructions(paths: Paths) -> str:
+async def _instructions(paths: Paths, client: str = "") -> str:
     from fastmcp import Client
 
-    async with Client(_transport(paths), timeout=30) as probe:
+    async with Client(_transport(paths, client), timeout=30) as probe:
         result = probe.initialize_result
         return (result.instructions if result is not None else "") or ""
 
 
-async def _run_proxy(paths: Paths, server_argv: list[str]) -> None:
+async def _run_proxy(paths: Paths, server_argv: list[str], client: str = "") -> None:
     from fastmcp.server.providers.proxy import FastMCPProxy
 
-    upstream = _Upstream(paths)
+    upstream = _Upstream(paths, client)
     life = _hold_lifeline(paths)
     proxy = FastMCPProxy(
         client_factory=upstream,
         name="lyra-browser",
-        instructions=await _instructions(paths),
+        instructions=await _instructions(paths, client),
     )
 
     async def watch() -> None:
@@ -416,5 +428,5 @@ def run_launcher(cfg: Config, server_argv: list[str]) -> bool:
             file=sys.stderr,
         )
         return False
-    asyncio.run(_run_proxy(paths, server_argv))
+    asyncio.run(_run_proxy(paths, server_argv, cfg.client))
     return True

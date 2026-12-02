@@ -169,8 +169,13 @@ def build_server(config: Config | None = None) -> FastMCP:
     return build_server_with_context(config)[0]
 
 
-def build_server_with_context(config: Config | None = None) -> tuple[FastMCP, ServerContext]:
-    """The server and the context its tools share (``shared.py`` stops its browser)."""
+def build_server_with_context(
+    config: Config | None = None, *, shared: bool = False
+) -> tuple[FastMCP, ServerContext]:
+    """The server and the context its tools share (``shared.py`` stops its browser).
+
+    ``shared``: the per-user server ``--shared`` proxies reach, serving every client of
+    this user at once; what a client may do is then read per session (bypass.py)."""
     cfg = config or Config.from_env()
     ctx = ServerContext(
         config=cfg,
@@ -184,7 +189,11 @@ def build_server_with_context(config: Config | None = None) -> tuple[FastMCP, Se
         # Both clients render an MCP image block; a path alone would leave the
         # model reading a file it cannot (remote) or need not (Claude Code) open.
         mcp.add_middleware(VisionMiddleware())
-    if cfg.client == "claude-code":
+    if shared:
+        # Any client may join a shared server; the field is honoured only for a session
+        # whose proxy is the plugin's (audit A18, bypass.py).
+        mcp.add_middleware(BypassMiddleware(enabled=cfg.follow_bypass, per_session=True))
+    elif cfg.client == "claude-code":
         # Only this client runs the plugin hook that sets the field (see bypass.py).
         mcp.add_middleware(BypassMiddleware(enabled=cfg.follow_bypass))
 
