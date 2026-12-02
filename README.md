@@ -1002,7 +1002,8 @@ V2 suite (step budget 25, policy `closed`). Medians per task, full -> lean:
   `regression` from 3/5 to 5/5, while `tiny_find` went from 5/5 to 3/5. The full arm's
   weak tasks are the ones `haiku-r5-after.json` was weak on (`overlap` 1/5, `faint_text`
   1/5). The episodes used the same tools in both arms (screenshot, read_page, click; no
-  `inspect_layout`); each full-arm miss on those two tasks is a click on the wrong card. At N=5 per task this
+  `inspect_layout`); each full-arm miss on those two tasks made one click, failed the
+  server's check and finished with the persona reporting `blocked`. At N=5 per task this
   is a guard that passed, not a measured gain.
 - **Tokens: 24% fewer on flow, 18% fewer on v2.** Total tokens, lean over full: flow 0.764
   (95% interval 0.719 to 0.811), v2 0.822 (0.733 to 0.917), bootstrap within tasks, 5,000
@@ -1940,9 +1941,11 @@ x11vnc on a free display and loopback port, never the host's install.
   | claude-code | 32,518 (55%) | 14,543 (35%) |
   | lyra-uat default set | 18,988 (55%) | 8,380 (35%) |
 
-  At ~4 characters a token, a client that sends every schema with each request now
-  sends about 5.1k fewer tokens per turn as a generic client, and 6.6k fewer as
-  claude-code with tool search off.
+  At ~4 characters a token that would be about 5.1k fewer tokens per turn for a client
+  that sends every schema with each request as a generic client, and 6.6k as claude-code
+  with tool search off. The estimate runs low for JSON schemas: a one-turn `claude -p`
+  probe measured 22.8k -> 15.1k input tokens for the generic client, 7.7k fewer (see
+  "Shorter tool descriptions, side by side").
 
   The lyra-uat persona system prompt is another 5,298 characters. A client that sends
   every schema with every request pays for the whole list on every turn: Hermes, a
