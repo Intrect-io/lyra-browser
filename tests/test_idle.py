@@ -169,3 +169,44 @@ async def test_spaces_off_a_busy_holder_is_not_displaced(tmp_path, page, monkeyp
     ctx.activity._ended["a"] = time.monotonic() - 1000
     assert await context_module.claim_session(ctx) is None, "quiet past the timeout: b is in"
     assert ctx.owner_session == "b"
+
+
+@pytest.mark.parametrize("handed", ["takeover", "user_turn"])
+async def test_spaces_on_a_window_with_the_person_is_not_let_go(
+    tmp_path, page, monkeypatch, handed
+):
+    ctx = _ctx(tmp_path, page, spaces=True)
+    a = ctx.spaces.get_or_create("a")
+    a.seen_at = time.monotonic() - 1000
+    setattr(a.collab, handed, True)  # the person works in A's window; A waits, quiet
+    _as(monkeypatch, "b")
+    await context_module.claim_session(ctx)
+    assert ctx.spaces.get("a") is a, "a window with the person is not idle"
+    assert getattr(a.collab, handed), "and stays theirs"
+
+    setattr(a.collab, handed, False)  # A took it back...
+    with ctx.activity.call("a"):
+        pass  # ...in a call that just ended
+    await context_module.claim_session(ctx)
+    assert ctx.spaces.get("a") is a, "quiet counts from the end of the call that took it back"
+    ctx.activity._ended["a"] = time.monotonic() - 1000
+    await context_module.claim_session(ctx)
+    assert ctx.spaces.get("a") is None, "then, quiet past the timeout, it is let go"
+
+
+@pytest.mark.parametrize("handed", ["takeover", "user_turn"])
+async def test_spaces_off_a_holder_whose_window_is_with_the_person_is_not_displaced(
+    tmp_path, page, monkeypatch, handed
+):
+    ctx = _ctx(tmp_path, page, spaces=False)
+    ctx.owner_session = "a"
+    ctx.owner_seen_at = time.monotonic() - 1000
+    setattr(ctx.spaces.holder.collab, handed, True)
+    _as(monkeypatch, "b")
+    refused = await context_module.claim_session(ctx)
+    assert refused["status"] == "session_conflict", "the person is working: not idle"
+    assert ctx.owner_session == "a"
+
+    setattr(ctx.spaces.holder.collab, handed, False)
+    assert await context_module.claim_session(ctx) is None, "handed back and quiet: b is in"
+    assert ctx.owner_session == "b"
