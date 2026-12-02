@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from fastmcp import FastMCP
 
-from ..context import ServerContext
+from ..activity import ActivityMiddleware
+from ..context import ServerContext, _live_session_id
 from . import (
     collaboration,
     devtools,
@@ -26,6 +27,9 @@ from . import (
 
 
 def register_all(mcp: FastMCP, ctx: ServerContext) -> None:
+    # Every tool call is counted in for its session while it runs: a session with a call
+    # in flight is never let go as idle (see activity.py).
+    mcp.add_middleware(ActivityMiddleware(ctx.activity, _live_session_id))
     navigation.register(mcp, ctx)
     interaction.register(mcp, ctx)
     dialogs.register(mcp, ctx)

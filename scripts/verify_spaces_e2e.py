@@ -187,7 +187,7 @@ async def _spaces_on(home: str, x: str, *, headless: bool = True) -> None:
             await _devtools_per_space(a, b, home)
             await _dialogs_per_space(a, b, home)
             if not headless:
-                await _windows_apart(ctx)
+                await _windows_apart(ctx, a, b)
                 await _handoff_per_space(ctx, a, b, home, x)
             await _grants_stay_apart(a, b, home, x)
             await _concurrent_calls(a, b, home, x)
@@ -320,8 +320,17 @@ async def _window_of(page) -> int:
         await session.detach()
 
 
-async def _windows_apart(ctx) -> None:
-    first, second = ctx.spaces.all()[:2]
+def _space_of(ctx, client):
+    """The space a client's calls land in, found by its MCP session id. Never by position:
+    a space let go and made again moves to the end of the registry."""
+    key = client.transport.get_session_id()
+    space = ctx.spaces.get(key)
+    expect(space is not None, "the client's session has a space", key)
+    return space
+
+
+async def _windows_apart(ctx, a, b) -> None:
+    first, second = _space_of(ctx, a), _space_of(ctx, b)
     a_window, b_window = await _window_of(first.page), await _window_of(second.page)
     expect(
         a_window != b_window,
@@ -331,7 +340,7 @@ async def _windows_apart(ctx) -> None:
 
 
 async def _handoff_per_space(ctx, a, b, home: str, x: str) -> None:
-    a_page = ctx.spaces.all()[0].page
+    a_page = _space_of(ctx, a).page
     asked = await _call(a, "ask_user_to_do", instruction="Sign in here, please.")
     expect(asked.get("status") == "awaiting_user", "A hands the browser to the user", asked)
     refused = await _call(b, "click", selector="#go-x")
@@ -417,7 +426,7 @@ async def _tabs_and_popups(ctx, a, b, home: str) -> None:
     # A popup's first request comes from a frame that does not exist yet, so it needs a
     # NAVIGATE grant with no initiator: the operator's (as in verify_tabs_e2e). Given to
     # A's space alone — the same popup from B's page must then be refused.
-    a_space = ctx.spaces.all()[0]
+    a_space = _space_of(ctx, a)
     ctx.perms.grant(a_space.key, parse_origin(home), Capability.NAVIGATE)
     await _call(a, "navigate", url=home, confirm=True)
     refused = await _call(b, "click", selector="#pop")
