@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from fastmcp import FastMCP
 
+from .. import cursor
 from ..approval import TakeoverActive
 from ..context import ServerContext, acquire_page, claim_session
 from ..origin import parse_origin
@@ -44,10 +45,8 @@ def _unattended(reason: str, hint: str) -> dict:
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.tool
     async def highlight_element(selector: str) -> dict:
-        """Outline an element in the shared window so the user can see what you mean.
-
-        Requires an attended (headful) session — in headless mode there is no one
-        to show it to, so this returns ``unattended``.
+        """Outline an element in the shared window so the user sees what you mean. Headless:
+        `unattended`.
         """
         if not ctx.config.attended:
             ctx.audit.record("highlight_element", {"selector": selector}, status="unattended")
@@ -73,21 +72,12 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def ask_user_to_do(instruction: str, selector: str | None = None) -> dict:
-        """Ask the user to perform a step you must not do yourself.
-
-        Use for credentials, CAPTCHAs, 2FA, or payment confirmation. Highlights
-        the relevant element when ``selector`` is given, then returns an
-        ``awaiting_user`` envelope. Relay the instruction, then poll the page
-        (read_page / get_url / screenshot / wait_for) to detect completion.
-
-        Until you act again the window is the user's: the pages they open and
-        the forms they send are not measured against your approvals. Your next
-        acting call (click, type_text, navigate, evaluate ...) takes it back, and
-        from then on the page's navigations need your approvals again, so do not
-        act until the step is done.
-
-        Requires an attended (headful) session — in headless mode there is no
-        user to ask, so this returns ``unattended`` rather than making you wait.
+        """Ask the user to do a step you must not: credentials, CAPTCHAs, 2FA, payment. Returns
+        `awaiting_user`; relay `instruction`, then watch the page (read_page, get_url,
+        screenshot, wait_for) until it is done. Until your next acting call the window is the
+        user's and their navigations are theirs; that call takes it back, so do not act before
+        the step is done. `selector` highlights the element. Headless: `unattended`, nobody to
+        ask.
         """
         if not ctx.config.attended:
             ctx.audit.record(
@@ -112,6 +102,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         # Last, once every check has passed: from here the window's navigations
         # are the user's (see CollaborationState.user_turn).
         ctx.collab.hand_to_user()
+        await cursor.hide(ctx, page)
         ctx.audit.record("ask_user_to_do", {"instruction": instruction, "selector": selector})
         return {
             "status": "awaiting_user",
@@ -126,11 +117,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def request_takeover(reason: str) -> dict:
-        """Hand control to the user. Agent mutations are blocked until they hand back.
-
-        Requires an attended (headful) session. In headless mode the takeover is
-        refused and no state changes: blocking every mutation while waiting for a
-        user who cannot see the window would deadlock the run.
+        """Hand the window to the user: your acting tools answer `takeover_active` until they hand
+        it back. Headless: refused with `unattended`, nothing changes.
         """
         if not ctx.config.attended:
             ctx.audit.record("request_takeover", {"reason": reason}, status="unattended")
@@ -152,6 +140,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             return lost.envelope()
         ctx.collab.takeover = True
         ctx.collab.takeover_reason = reason
+        # The window is the user's now: the agent's pointer leaves it.
+        await cursor.hide_current(ctx)
         ctx.audit.record("request_takeover", {"reason": reason})
         return {
             "status": "takeover_active",
@@ -161,12 +151,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def resume_after_takeover(reason: str = "") -> dict:
-        """Resume agent control after the user has handed the session back.
-
-        Releasing a takeover goes through the consent channel: an agent that can
-        clear its own lock can ignore the lock. On a client without elicitation
-        this still succeeds — the release is recorded as the model's own
-        assertion, which is what ``consent_channel=legacy`` in the audit means.
+        """Take control back once the user has handed it over. The release is asked through the
+        consent channel, like any other approval.
         """
         page, err = await acquire_page(ctx)
         if err:

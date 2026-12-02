@@ -12,12 +12,15 @@ from ..context import (
     claim_session,
     current_session_key,
     release_ownership,
+    tab_info_of,
 )
 from ..downloads import EVENT_WAIT_S
 from ..enforcement import refused_by_guard, refused_envelope, wait_unless_refused
 from ..origin import parse_origin
 from ..permission import Capability
 from ..profile_import import read_sidecar
+from ..profile_onboard import offer_first_run, sync_on_open
+from .pending import PendingNavigation, timed_out
 from .scope import page_origin, released, require
 
 # How long a navigation waits, by Playwright's own names. ``domcontentloaded``
@@ -25,6 +28,16 @@ from .scope import page_origin, released, require
 # connection open forever (analytics, long-poll) never reaches ``networkidle``.
 # A page that draws itself after loading is ``wait_for``'s job, not this one's.
 _WAIT_UNTIL = ("domcontentloaded", "load", "networkidle", "commit")
+
+# How long navigate waits for ``wait_until``. The default is the driver's own (30 s); a
+# caller that knows a site is slow may wait longer, never without end.
+NAVIGATE_TIMEOUT_MS = 30_000
+MAX_NAVIGATE_TIMEOUT_MS = 120_000
+
+_ARRIVED_HINT = (
+    "The page arrived but had not reached wait_until={wait!r} after {ms}ms; what has loaded "
+    "can be read now. wait_for waits for something specific."
+)
 
 
 def _bad_wait_until(wait_until: str) -> dict | None:
@@ -127,11 +140,17 @@ async def _refused_redirect(ctx: ServerContext, since: int) -> str:
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.tool
     async def open_browser() -> dict:
-        """Launch (or focus) the visible browser window the user shares with you.
-
-        If no browser is installed this returns a ``browser_unavailable`` envelope
-        (relay it so the user can install Chrome) rather than failing.
+        """Launch (or focus) the browser window shared with the user. No browser installed:
+        `browser_unavailable`, relay it. `attended` says whether anyone can see the window;
+        `profile_import` and `profile_sync` report what the operator set up, not something to
+        answer or retry.
         """
+        # Before the launch: an import needs the profile lock a live browser holds.
+        conflict = await claim_session(ctx)
+        if conflict is not None:
+            return conflict
+        onboarded = await offer_first_run(ctx)
+        synced = await sync_on_open(ctx)
         page, err = await acquire_page(ctx)
         if err:
             return err
@@ -145,7 +164,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         result = {
             "status": "ok",
             "url": page.url,
-            "tab_count": ctx.session.tab_info()["tab_count"],
+            "tab_count": tab_info_of(ctx)["tab_count"],
             "browser": browser,
             "driver": getattr(ctx.session, "active_driver", None),
             "attended": ctx.config.attended,
@@ -168,6 +187,15 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 f"The persistent display {lost} is not up, so this session is headless. "
                 "The user can check it with `lyra-browser vnc status`."
             )
+        if onboarded is not None:
+            result["profile_import"] = onboarded
+            if onboarded["status"] == "failed":
+                notes.append(
+                    "The user chose to import a browser profile and the import could not "
+                    "run (profile_import.reason); this window has lyra's own, empty profile."
+                )
+        if synced is not None:
+            result["profile_sync"] = synced
         imported = read_sidecar(ctx.config) if result["profile"] == "shared" else None
         if imported:
             result["imported_from"] = {
@@ -197,11 +225,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def close_browser(reason: str = "") -> dict:
-        """Close the shared window, discarding every approval it earned.
-
-        This is how a session finishes: the window goes away, the grants go with
-        it, and the next session may claim the browser. Without it the refusal
-        another session receives would name a wait that never ends.
+        """Close the shared window and drop every approval it earned: how a session ends, letting
+        the next one claim the browser.
         """
         # Claim first, exactly as acquire_page does. Closing is a way to end a
         # turn, not a way around whose turn it is: without this a non-owner
@@ -234,31 +259,21 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         confirm: bool = False,
         wait_until: str = "domcontentloaded",
         download: bool = False,
+        timeout_ms: int = NAVIGATE_TIMEOUT_MS,
     ) -> dict:
-        """Navigate the shared window to a URL.
+        """Go to `url`. Another site needs its approval, asked during this call; `file:`, `data:`
+        and `javascript:` URLs are asked every time. `ok` means the navigation happened: check
+        `http_status` and `content_type`.
 
-        Going to a different site asks for permission to be on that site.
-        Moving within the current one does not. A URL with no host — ``file:``,
-        ``data:``, ``javascript:`` — is never "the same site" and is always
-        asked, every time, because one approval there would cover every local
-        file or every document the agent can author.
-
-        ``ok`` means the navigation happened, not that the page is good: read
-        ``http_status`` (404, 500 ...) and ``content_type`` (``application/pdf``
-        ...) of the page that answered. Both are null when no HTTP response was
-        involved (``about:blank``, ``data:``). ``wait_until`` is how much of the
-        load to wait for: ``domcontentloaded`` (default), ``load``, ``commit`` or
-        ``networkidle`` — which never settles on a page that keeps polling. A page
-        that draws itself after it has loaded needs ``wait_for``. A URL that turns
-        out to be a file download does not move the tab: with ``download=true`` —
-        which asks for permission to write a file — it is saved and the reply
-        carries ``download`` (``filename``, ``path``, ``bytes``, ``url_origin``);
-        without it the download is cancelled and answered ``download_blocked``, so
-        repeat the call with ``download=true``. The permission pays for one file and
-        ends with the call.
+        `wait_until`: `domcontentloaded` (default), `load`, `commit` or `networkidle`; a page
+        that draws itself late needs wait_for. A URL that turns out to be a download is saved
+        only with `download=true` (else `download_blocked`). `timeout_ms` (default 30000, max
+        120000): a server that never answers gives `timeout` with `pending_url`; the load is
+        stopped and the tab stays on its page.
         """
         if (invalid := _bad_wait_until(wait_until)) is not None:
             return invalid
+        budget = max(1, min(timeout_ms, MAX_NAVIGATE_TIMEOUT_MS))
         page, err = await acquire_page(ctx)
         if err:
             return err
@@ -286,10 +301,13 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         async with released(ctx, bought):
             refused_before = ctx.guard.refusals if ctx.guard else 0
             watch = ctx.downloads.watch(bought, declared=download, start_budget_s=EVENT_WAIT_S)
+            pending = PendingNavigation(page).start()
             async with watch:
                 try:
                     response = await wait_unless_refused(
-                        ctx.guard, page.goto(url, wait_until=wait_until), refused_before
+                        ctx.guard,
+                        page.goto(url, wait_until=wait_until, timeout=budget),
+                        refused_before,
                     )
                 except Exception as exc:  # noqa: BLE001
                     turned_away = ctx.guard is not None and ctx.guard.refusals > refused_before
@@ -299,10 +317,20 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                                 "navigate", {"url": url}, status="download_started", **audit_kw
                             )
                             return await _download_result(watch, page, url)
+                        if timed_out(exc):
+                            result = {"status": "timeout", "url": page.url}
+                            if not await pending.stop_into(
+                                ctx, result, tool="navigate", timeout_ms=budget, asked=url
+                            ):
+                                result["hint"] = _ARRIVED_HINT.format(wait=wait_until, ms=budget)
+                            ctx.audit.record("navigate", {"url": url}, status="timeout", **audit_kw)
+                            return result
                         # Not ours: a site that went away, a real error.
                         raise
                     ctx.audit.record("navigate", status="blocked_by_policy")
                     return refused_envelope(page.url, redirected_to=ctx.guard.refused_hop)
+                finally:
+                    pending.stop()
             if hop := await _refused_redirect(ctx, refused_before):
                 ctx.audit.record("navigate", status="blocked_by_policy")
                 return refused_envelope(page.url, redirected_to=hop)
@@ -326,12 +354,9 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     async def go_back(
         reason: str = "", confirm: bool = False, wait_until: str = "domcontentloaded"
     ) -> dict:
-        """Go back one entry in history.
-
-        Where "back" leads is not known until it happens, so this asks only to
-        interact with the current site; landing somewhere else is judged then.
-        Reports ``http_status`` and ``content_type`` like ``navigate`` — both
-        null when the browser restored the page without asking the server.
+        """Go back one history entry. It asks only for the current site; where it lands is judged
+        when it happens. Reports `http_status` and `content_type` like navigate (null when
+        restored from cache).
         """
         if (invalid := _bad_wait_until(wait_until)) is not None:
             return invalid
@@ -383,8 +408,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     async def reload_page(
         reason: str = "", confirm: bool = False, wait_until: str = "domcontentloaded"
     ) -> dict:
-        """Reload the current page. Reports ``http_status`` and ``content_type``
-        like ``navigate``."""
+        """Reload the current page. Reports `http_status` and `content_type` like navigate."""
         if (invalid := _bad_wait_until(wait_until)) is not None:
             return invalid
         page, err = await acquire_page(ctx)

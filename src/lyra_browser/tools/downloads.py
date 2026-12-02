@@ -15,13 +15,8 @@ from ..context import ServerContext, claim_session
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.tool
     async def list_downloads() -> dict:
-        """List the files this session has downloaded, oldest first.
-
-        Each entry is ``filename``, ``path``, ``bytes`` and ``url_origin`` (the site
-        the file came from), the same as the ``download`` a call returned when it
-        saved one. A download that was blocked or failed left no file and is not
-        listed. This only reads: it asks nobody, works during a takeover and does
-        not open the browser.
+        """The files this session downloaded, oldest first: `filename`, `path`, `bytes`,
+        `url_origin`. Blocked or failed downloads left no file and are not listed. Read-only.
         """
         # Reading is not driving: check who holds the browser without becoming the
         # holder. No page is needed, so none is acquired (and no browser launched).

@@ -11,13 +11,18 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import re
+import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -85,6 +90,122 @@ def expect(condition: bool, message: str, detail: object = "") -> None:
     print(f"PASS  {message}")
 
 
+# Chrome's crash reporter runs as two ``chrome_crashpad_handler`` processes beside the
+# browser. They must go when the browser goes: closed, or its server gone without closing
+# it. Only this run's are looked at, never the host's: a handler is this run's when a Chrome
+# process on this run's profile dir names it (``--crashpad-handler-pid``) or when it carries
+# this run's tag in its environment (the second handler names neither the profile nor a pid;
+# it inherits the browser's environment, and the browser this gate's).
+# A server this gate starts in a child process imports this module too: it keeps the tag.
+RUN_TAG = os.environ.get("LYRA_E2E_RUN") or f"lyra-e2e-{uuid.uuid4().hex}"
+os.environ["LYRA_E2E_RUN"] = RUN_TAG
+HANDLER = b"chrome_crashpad_handler"
+
+
+def _processes() -> dict[int, tuple[bytes, bytes]]:
+    """pid -> (command line, environment) of every process this user can read."""
+    out: dict[int, tuple[bytes, bytes]] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmdline = (entry / "cmdline").read_bytes()
+            environ = (entry / "environ").read_bytes()
+        except OSError:
+            continue
+        out[int(entry.name)] = (cmdline, environ)
+    return out
+
+
+def chrome_on(profile: Path) -> set[int]:
+    """Chrome processes started on ``profile``."""
+    needle = f"--user-data-dir={profile}".encode()
+    return {pid for pid, (cmd, _) in _processes().items() if needle in cmd.split(b"\0")}
+
+
+def crash_handlers(profile: Path) -> set[int]:
+    """This run's ``chrome_crashpad_handler`` processes alive now (see RUN_TAG)."""
+    procs = _processes()
+    needle = f"--user-data-dir={profile}".encode()
+    named = {
+        int(arg.split(b"=", 1)[1])
+        for cmd, _ in procs.values()
+        if needle in cmd.split(b"\0")
+        for arg in cmd.split(b"\0")
+        if arg.startswith(b"--crashpad-handler-pid=")
+    }
+    tag = f"LYRA_E2E_RUN={RUN_TAG}".encode()
+    return {
+        pid
+        for pid, (cmd, env) in procs.items()
+        if HANDLER in cmd and (pid in named or tag in env.split(b"\0"))
+    }
+
+
+def gone_within(alive, seconds: float) -> set[int]:
+    """Poll ``alive()`` until it is empty or ``seconds`` pass; what is still alive."""
+    deadline = time.monotonic() + seconds
+    while (left := alive()) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return left
+
+
+# A server that opens the browser and is then killed, never closing it: what a client
+# hanging up or a crash leaves behind.
+_SERVER_THEN_KILLED = """
+import asyncio, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from verify_browser_e2e import build_tools
+
+async def main():
+    ctx, tools = await build_tools(Path(sys.argv[2]), headless=sys.argv[3] == "1")
+    opened = await tools["open_browser"]()
+    print(opened.get("status"), ctx.config.profile_dir, flush=True)
+    await asyncio.sleep(600)
+
+asyncio.run(main())
+"""
+
+
+def check_server_exit(mode: str, headless: bool) -> None:
+    """Kill a server that has a browser open; nothing of that browser may stay."""
+    tmp = tempfile.TemporaryDirectory(prefix=f"lyra-browser-kill-{mode}-")
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _SERVER_THEN_KILLED,
+            str(REPO / "scripts"),
+            tmp.name,
+            "1" if headless else "0",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        status, _, profile_text = (child.stdout.readline().strip()).partition(" ")
+        expect(status == "ok", f"[{mode}] a second server opens its browser", status)
+        profile = Path(profile_text)
+        launched = crash_handlers(profile)
+        expect(bool(launched), f"[{mode}] its crash handlers are found", launched)
+        child.send_signal(signal.SIGKILL)
+        child.wait(timeout=30)
+        left = gone_within(lambda: crash_handlers(profile), 5)
+        expect(not left, f"[{mode}] killed server: no crash handler alive within 5 s", left)
+        rest = gone_within(lambda: chrome_on(profile), 10)
+        expect(not rest, f"[{mode}] killed server: its Chrome is gone within 10 s", rest)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=30)
+        stray = Path(tmp.name) / "profile"
+        for pid in chrome_on(stray) | crash_handlers(stray):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        tmp.cleanup()
+
+
 async def build_tools(data_dir: Path, *, headless: bool, **overrides):
     """The server's tools over a real session. ``overrides`` are extra ``Config`` fields
     (``enforcement_mode="observe"``, say) for a gate that needs a configuration of its own."""
@@ -107,7 +228,9 @@ async def build_tools(data_dir: Path, *, headless: bool, **overrides):
     # LYRA_BROWSER_DRIVER=native runs it on lyra's own driver (no Playwright), the same way.
     if "LYRA_BROWSER_DRIVER" in os.environ:
         backend["driver"] = os.environ["LYRA_BROWSER_DRIVER"]
-    cfg = Config(data_dir=data_dir, headless=headless, **backend, **overrides)
+    # What a gate passes explicitly wins over the environment (verify_devtools_e2e passes
+    # driver= for each driver it covers, while the runner may also pin one by env).
+    cfg = Config(data_dir=data_dir, headless=headless, **{**backend, **overrides})
     # The gate promises to leave the user's data alone; with VEGA_DATA_DIR set
     # the capture dir would otherwise resolve into the real uploads root.
     cfg.capture_dir = data_dir / "captures"
@@ -136,6 +259,8 @@ async def run_mode(base: str, alt_base: str, *, headless: bool) -> None:
         opened = await tools["open_browser"]()
         expect(opened.get("status") == "ok", "browser launches", opened)
         expect(opened.get("attended") is not headless, "attendance is reported", opened)
+        handlers = crash_handlers(ctx.config.profile_dir)
+        expect(bool(handlers), "Chrome's crash handlers are found", handlers)
 
         refused = await tools["navigate"](url=base)
         expect(refused.get("status") == "needs_approval", "first site requires approval", refused)
@@ -307,9 +432,12 @@ async def run_mode(base: str, alt_base: str, *, headless: bool) -> None:
             ),
             "close_browser is audited",
         )
+        left = gone_within(lambda: crash_handlers(ctx.config.profile_dir), 5)
+        expect(not left, "close_browser: no crash handler alive within 5 s", left)
     finally:
         await ctx.session.stop()
         tmp.cleanup()
+    check_server_exit(mode, headless)
 
 
 async def async_main(headless_only: bool, headful_only: bool) -> None:

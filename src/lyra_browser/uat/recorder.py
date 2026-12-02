@@ -139,6 +139,8 @@ class Step:
     screenshot: str | None = None
     duration_ms: int = 0
     error: bool = False
+    # Set on a step run_steps ran: {"id": the batch, "index": its place in it}.
+    batch: dict[str, Any] | None = None
 
 
 class RunRecorder:
@@ -186,6 +188,9 @@ class RunRecorder:
         # Set when the same bot check stopped the run ``challenge_max_attempts`` times:
         # every browser tool after it is refused, as after finish.
         self.abandoned: str | None = None
+        # The spec's assertions (set by the server builder) and whether they were checked.
+        self.assertions: list[Any] = []
+        self.asserts_done = False
         self.last_url = ""
         self._entry_done = False
         self._system_depth = 0
@@ -289,7 +294,7 @@ class RunRecorder:
 
     # --- steps ------------------------------------------------------------------
 
-    def begin(self, tool: str, args: dict[str, Any]) -> Step:
+    def begin(self, tool: str, args: dict[str, Any], *, batch: dict | None = None) -> Step:
         self.attempts += 1
         step = Step(
             n=len(self.steps) + 1,
@@ -299,6 +304,7 @@ class RunRecorder:
             action=self.is_action(tool, args),
             system=bool(self._system_depth) or self._is_free_entry(tool, args),
             url_before=self.last_url,
+            batch=dict(batch) if batch else None,
         )
         step.duration_ms = int(time.monotonic() * 1000)  # start mark; replaced in complete()
         self.steps.append(step)
@@ -334,6 +340,40 @@ class RunRecorder:
         if step.tool == "navigate" and step.system and not self._entry_done and not step.error:
             self._entry_done = status not in NO_ATTEMPT
         self._append(self.trace_path, asdict(step))
+
+    async def around(
+        self,
+        tool: str,
+        args: dict[str, Any],
+        run: Callable[[], Awaitable[Any]],
+        *,
+        batch: dict | None = None,
+        unwrap: Callable[[Any], tuple[Any, bool]] = lambda result: (result, False),
+    ) -> tuple[dict | None, Any]:
+        """Guard, number, run, illustrate and record one call: ``(refusal, result)``.
+
+        A refusal stands in for the call (``result`` is then None). ``unwrap`` turns
+        what ``run`` returned into (payload, is_error) for the trace. The MCP middleware
+        and run_steps' steps both come through here, so a step of a batch is budgeted,
+        guarded and traced exactly as a call of its own.
+        """
+        refusal = self.guard(tool, args)
+        step = self.begin(tool, args, batch=batch)
+        if refusal is not None:
+            self.complete(step, refusal)
+            return refusal, None
+        try:
+            result = await run()
+        except Exception as exc:
+            self.complete(step, {"status": "error", "error": type(exc).__name__}, is_error=True)
+            raise
+        payload, is_error = unwrap(result)
+        shot = None
+        status = payload.get("status", "ok") if isinstance(payload, dict) else "ok"
+        if step.action and self.auto_screenshot and status not in NO_ATTEMPT:
+            shot = await self.take_screenshot()
+        self.complete(step, payload, is_error=is_error, screenshot=shot)
+        return None, result
 
     async def take_screenshot(self) -> str | None:
         """A capture for the trace. Never raises: a missing frame is not a failed step."""
@@ -391,6 +431,9 @@ class RunRecorder:
 
     def add_note(self, text: str) -> None:
         self._event("note", text=text)
+
+    def add_asserts(self, results: list[dict[str, Any]]) -> None:
+        self._event("asserts", results=results)
 
     def set_finish(
         self,
@@ -477,26 +520,19 @@ class UatMiddleware(Middleware):
     async def on_call_tool(self, context: MiddlewareContext, call_next) -> ToolResult:
         name = context.message.name
         args = dict(context.message.arguments or {})
-        refusal = self.recorder.guard(name, args)
-        if refusal is not None:
-            step = self.recorder.begin(name, args)
-            self.recorder.complete(step, refusal)
-            return _refusal(refusal)
-        step = self.recorder.begin(name, args)
-        try:
-            result = scrub_result(await call_next(context), self.recorder.scrub)
-        except Exception as exc:
-            self.recorder.complete(
-                step, {"status": "error", "error": type(exc).__name__}, is_error=True
-            )
-            raise
-        payload = payload_of(result)
-        shot = None
-        status = payload.get("status", "ok") if isinstance(payload, dict) else "ok"
-        if step.action and self.recorder.auto_screenshot and status not in NO_ATTEMPT:
-            shot = await self.recorder.take_screenshot()
-        self.recorder.complete(
-            step, payload, is_error=bool(getattr(result, "is_error", False)), screenshot=shot
+
+        async def run() -> ToolResult:
+            # Scrubbed before the trace or the model sees it. A run_steps call's whole reply
+            # is scrubbed here; its inner steps' trace rows are scrubbed as they are written.
+            return scrub_result(await call_next(context), self.recorder.scrub)
+
+        refusal, result = await self.recorder.around(
+            name,
+            args,
+            run,
+            unwrap=lambda r: (payload_of(r), bool(getattr(r, "is_error", False))),
         )
+        if refusal is not None:
+            return _refusal(refusal)
         self.recorder.write_observations()
         return result

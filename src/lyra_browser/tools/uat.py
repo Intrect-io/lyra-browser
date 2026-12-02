@@ -10,6 +10,7 @@ from __future__ import annotations
 from fastmcp import FastMCP
 
 from ..context import ServerContext
+from ..uat.asserts import evaluate_once
 from ..uat.recorder import RunRecorder
 
 SEVERITIES = ("blocker", "major", "minor")
@@ -35,18 +36,10 @@ def register(mcp: FastMCP, ctx: ServerContext, recorder: RunRecorder) -> None:
         actual: str,
         evidence: list[str] | None = None,
     ) -> dict:
-        """Record one finding: a place where this persona could not continue, misread
-        the screen, or saw something false or contradictory.
-
-        Report it the moment you see it, before moving on — a finding described from
-        memory at the end loses its step and its evidence. ``severity`` is ``blocker``
-        (the persona cannot reach its goal), ``major`` (the goal is reachable but the
-        person would likely give up or be misled) or ``minor``. ``url`` is where it
-        happened and ``step`` the step number from your trace. ``expected`` says what
-        a person would reasonably expect there, ``actual`` what happened. ``evidence``
-        lists what shows it: screenshot paths, quoted page text.
-
-        Opinions about taste are not findings. Returns the finding's ``id``.
+        """Record a finding the moment you see it: where the persona could not continue, was misled,
+        or saw something false. `severity`: `blocker`, `major` or `minor`; `url` and `step` (from
+        your trace) say where; `expected` vs `actual`; `evidence`: screenshot paths or quoted
+        text. Taste is not a finding. Returns its `id`.
         """
         if recorder.finished:
             return _FINISHED
@@ -67,13 +60,9 @@ def register(mcp: FastMCP, ctx: ServerContext, recorder: RunRecorder) -> None:
 
     @mcp.tool
     async def verdict(finding_id: str, status: str, evidence: str = "") -> dict:
-        """Judge one finding from an earlier round that your brief lists.
-
-        ``FIXED`` when you reached the place and the problem is gone, ``STILL_THERE``
-        when it is still there (say what you saw), ``COULD_NOT_CHECK`` when your
-        path or budget never got you there (say why). ``evidence`` is what you saw:
-        a screenshot path or quoted page text. One verdict per finding; a later
-        call replaces the earlier one.
+        """Judge a finding your brief lists: `FIXED`, `STILL_THERE` or `COULD_NOT_CHECK`, with
+        `evidence` (what you saw, or why you could not get there). A later call replaces the
+        earlier one.
         """
         if recorder.finished:
             return _FINISHED
@@ -95,9 +84,9 @@ def register(mcp: FastMCP, ctx: ServerContext, recorder: RunRecorder) -> None:
 
     @mcp.tool
     async def note(text: str) -> dict:
-        """Leave a short observation in the trace that is not a finding — what you
-        decided and why, something that worked well, a doubt. Free; use it at
-        decision points so the trace explains itself."""
+        """Leave a short observation in the trace that is not a finding: a decision and why, a
+        doubt.
+        """
         if recorder.finished:
             return _FINISHED
         recorder.add_note(text)
@@ -110,17 +99,9 @@ def register(mcp: FastMCP, ctx: ServerContext, recorder: RunRecorder) -> None:
         what_worked: list[str] | None = None,
         purchase_path: list[str] | None = None,
     ) -> dict:
-        """End the run and hand in the result. Call it exactly once, as your last act.
-
-        ``outcome`` is ``reached_goal``, ``partial`` (some success criteria met) or
-        ``blocked`` (the persona would have given up). ``summary`` is two to five
-        sentences a tester would write. ``what_worked`` lists what helped the
-        persona. ``purchase_path`` is only for briefs that ask for it: each step from
-        the first price seen to the checkout, what it promised and what it did.
-
-        Findings are reported with ``report_finding`` before this, not inside the
-        summary; ``verdict`` covers every finding your brief asked you to re-check.
-        After ``finish`` every browser tool answers ``finished``.
+        """End the run, once, as your last act. `outcome`: `reached_goal`, `partial` or `blocked`;
+        `summary`: two to five sentences; `what_worked`; `purchase_path` only if the brief asks.
+        Report findings before this. Afterwards every tool answers `finished`.
         """
         if recorder.finished:
             return _FINISHED
@@ -128,6 +109,8 @@ def register(mcp: FastMCP, ctx: ServerContext, recorder: RunRecorder) -> None:
             return bad
         if not summary.strip():
             return {"status": "error", "reason": "summary must not be empty."}
+        # The page the persona finished on is the page the spec's assertions judge.
+        await evaluate_once(ctx, recorder)
         recorder.set_finish(
             outcome=outcome,
             summary=summary,

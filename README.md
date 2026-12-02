@@ -58,10 +58,10 @@ agent loop ──(MCP: stdio/http)──> lyra-browser server ──> Playwright
 | Navigation | `open_browser`, `navigate`, `go_back`, `reload_page`, `close_browser` |
 | Tabs | `tabs` |
 | Waiting | `wait_for` |
-| Interaction | `click`, `type_text`, `press_key`, `hover`, `scroll`, `handle_dialog` |
+| Interaction | `click`, `type_text`, `press_key`, `hover`, `scroll`, `handle_dialog`, `run_steps` |
 | Downloads | `list_downloads` |
 | Forms | `read_form`, `select_option`, `set_editor`, `upload_file`, `read_draft`, `save_draft`, `publish` |
-| Reading | `get_url`, `read_page`, `screenshot`, `read_image` |
+| Reading | `get_url`, `read_page`, `screenshot`, `read_image`, `inspect_layout` |
 | DevTools | `console_messages`, `network_requests`, `network_request`, `page_performance`, `storage`, `export_har`, `evaluate` |
 | Collaboration | `highlight_element`, `ask_user_to_do`, `request_takeover`, `resume_after_takeover` |
 
@@ -77,7 +77,9 @@ written:
   field carries `usable` — false means it is in the DOM but hidden or disabled
   right now, which is how a form keeps a section it has not revealed (measured on
   KVR: `event_country` sits in the Deal/Offer block). Check `usable` instead of
-  finding out through a 30s locator timeout.
+  finding out through a 30s locator timeout. `whole_page=true` adds the controls a
+  page attached outside the form. A picker or editor dialog is often appended to
+  the body, and a field found there is still posted with the form.
 - `select_option` — a `<select>` is not a click target. Chooses by `value`,
   `label` or `index`, and fires `change` the way a page listens for it. Pass
   `submits=true` when the choice posts. Answers `hidden` or `disabled` by name
@@ -116,8 +118,10 @@ private; `publish` is the only way out, and it is `PUBLISH`-gated and single-use
 The intended flow is: fill the form → `read_draft` → show the human → only then,
 on an explicit yes, `publish`.
 
-On KVR this matches the page: a new item opens on `Draft` and stays there until
-the publish radio is switched, so a form that is merely filled is not visible to
+On KVR this matches the page: a new item opens on `Draft` (`is_draft=1`) and stays
+there until the publish radio is switched. That radio is `input[name=is_draft][value='0']`
+on a news item and `input[name=is_live][value='1']` on a product; the form's own Submit
+(`Submit` on a news item, `Add` on a product) is what sends it, so a form that is merely filled is not visible to
 anyone. A form sent without the publish control set saves as a draft — which also
 means every writing tool must stay away from Submit, since KVR has no separate
 "save draft" button. That is why `publish` sends the form itself rather than
@@ -125,6 +129,25 @@ leaving the send to `click`.
 
 `UPLOAD` and `PUBLISH` are single-use: a file handed to a page, and content shown
 to an audience, cannot be recalled.
+
+### Handing a step to the person
+
+Each of these assumes somebody is looking at the window. Headless, each answers
+`unattended` and changes nothing.
+
+- `ask_user_to_do(instruction, selector)` is for what the agent must not do itself:
+  credentials, a CAPTCHA, 2FA, a payment. It highlights `selector` and answers
+  `awaiting_user`. Relay the instruction, then watch with reading tools (`read_page`,
+  `get_url`, `screenshot`, `wait_for`).
+- Until the agent's next acting call, the window is the person's. The pages they open
+  and the forms they send are not judged against the agent's approvals. That next call
+  takes the window back, so do not act until the step is done.
+- `request_takeover(reason)` hands the window over. Every acting tool answers
+  `takeover_active` until the person hands it back.
+- `resume_after_takeover` takes the window back through the consent channel, like any
+  other approval. On a client without elicitation it is recorded as the model's own
+  assertion (`consent_channel=legacy`).
+- `highlight_element(selector)` outlines what the agent means.
 
 ## Reading and acting on a page
 
@@ -146,6 +169,11 @@ to an audience, cannot be recalled.
 
   Input values are never shown. The reply carries `elements` and `refs`, plus
   `in_viewport` (on-screen elements come first) on Playwright 1.60+.
+  `read_page(mode="tree", scope="viewport")` lists only what is on screen now and
+  counts what lies under it in `below_viewport` (scroll to reach those); on a long
+  page that is a fraction of the whole tree. A driver that gives no geometry
+  answers `scope_applied: false` with the whole tree. `scope="viewport"` in text
+  mode, or any scope but `page`/`viewport`, is an `error`.
 
 `selector` limits either mode to one region (first match; `not_found` at once
 when nothing matches). `offset` and `max_chars` page through long output:
@@ -180,7 +208,7 @@ Both fail fast and explain, instead of holding the call for Playwright's 30s:
 |---|---|
 | `not_found` | Nothing matches the selector, even after up to ~3s for a page that builds its controls late |
 | `hidden` / `disabled` | The match is in the page but stayed invisible / disabled for that window (present-but-not-ready controls are re-checked until ready, so a button enabled 0.8s after load still works) |
-| `timeout` | The action outran `timeout_ms`. The click may have landed (a navigation it started can still be loading) — look at `get_url`/`read_page` before repeating it |
+| `timeout` | The action outran `timeout_ms`. The click may have landed — look at `get_url`/`read_page` before repeating it. When it started a navigation the server never answered, the reply also names it (`pending_url`) and that load is stopped (`stopped: true`), so the tab stays on, and can read, the page it was on (see [A navigation that never commits](#a-navigation-that-never-commits)) |
 | `element_not_actionable` | Covered by another element (the hint names it), detached, read-only, not a text field, unstable or outside the viewport |
 | `page_closed` | The tab died under the call (a popup that closed itself, a closed window) |
 
@@ -227,6 +255,59 @@ they linger up to 40 ms after the driver returns, and only while nothing has sho
 navigation reaches the guard 1 to 8 ms after they return); a page timer that fires after
 that is only on the audit trail. Numbers in `scripts/verify_click_refusal_e2e.py`
 (`INFO` lines).
+
+### Several steps in one call: `run_steps`
+
+When the next few actions are already known — fill these fields, pick that option,
+press Next — `run_steps` does them in one call and reads the page once at the end:
+
+```json
+{"steps": [
+  {"tool": "type_text", "args": {"selector": "#email", "value": "a@b.c"}},
+  {"tool": "select_option", "args": {"selector": "#plan", "label": "Pro"}},
+  {"tool": "click", "args": {"selector": "text=Next"}},
+  {"tool": "wait_for", "args": {"text": "Step 2"}}],
+ "observe": "tree"}
+```
+
+It is a list of tool calls, not a script. A step may be `navigate`, `click`,
+`type_text`, `press_key`, `hover`, `scroll`, `select_option`, `wait_for`, `read_page`,
+`get_url` or `tabs` (list/switch), at most 20, each with the arguments that tool takes.
+Each step calls that very tool inside this one MCP request, so declared intent
+(`submits=true` in the step that sends), consent (asked during the call), the navigation
+guard, the audit trail and the envelopes are the tool's own: nothing is approved because
+it is in a batch. `publish`, `evaluate`, `upload_file`, drafts and the collaboration
+tools cannot be steps, and neither can `capture=true`.
+
+- The whole list is checked first. An unknown tool, a tool this session is not offered,
+  or an argument the tool does not take answers `error` with the step's `index`, and
+  nothing runs.
+- The batch stops at the first step whose reply is not `ok`. The reply's `status` is
+  that step's status (`needs_approval`, `blocked_by_policy`, `not_found` …, meaning what
+  they mean from that tool), `stopped` names it (`index`, `tool`, its `reply`) and
+  `completed` says how many ran; the steps after it did not.
+- When every step ran, `observe` (`tree` default, `text`, `none`) reads the page once.
+- `steps` lists the steps that went well briefly: `index`, `tool`, `status`, the `url`
+  only when it changed, `changed` (whether the screen did) and anything unusual the tool
+  said (a `hint`, `new_tab`, a dialog, a download, a bot check). A read step
+  (`read_page`, `get_url`, `tabs`) keeps its whole `reply`, and so does the stopping
+  step in `stopped`. `LYRA_BROWSER_STEPS_REPLY=full` gives every step's whole `reply`
+  instead, as before 2026-12-02. On the flow suite's batches the steps' replies were 70%
+  of a batch's reply, each repeating the url and a `visual_change` box.
+- The audit trail has one `run_steps` row when the batch starts and one when it ends,
+  and every row a step writes carries `batch: {id, index}`. Under `lyra-uat`, each step
+  is budgeted, guarded (a card number typed in a step is refused) and traced as a call
+  of its own, with the same `batch`.
+
+Measured 2026-12-01 by `scripts/verify_steps_e2e.py` (loopback, Chrome 157.0.8103.38,
+headless, `native` and Playwright 1.65.2 drivers): a five-step fill whose last step is
+a declared, approved submission sends exactly that form; an undeclared submission in
+step 3 is answered `blocked_by_policy` with `stopped.index` 2 and the site never hears
+from steps 4 and 5 (route and cdp guards); a step needing an approval nobody gave stops
+the batch with its index; a disallowed tool refuses the batch before step 1 runs.
+On 2026-12-02 the same gate ran one five-step batch both ways on `native`. The compact
+reply was 459 characters against 1,124 for the full one. The final observation and the
+stopping step's reply were identical in both.
 
 ### Waiting: `wait_for`
 
@@ -282,6 +363,39 @@ driver announced a download the browser never reported does it answer
 `{"status": "download_started", "url", "requested_url", "hint"}`; this server then wrote
 no file to the download dir. If the page that answered is a bot check, `navigate`
 answers `status: "challenge"`; see [Bot checks](#bot-checks-challenge).
+
+### A navigation that never commits
+
+While a main-frame navigation is pending, Chrome does not let the page's own
+context answer: a tool that merely gave up waiting would leave a tab whose next
+`read_page` hangs with it. So a tool that gives up on such a navigation stops it.
+
+- `navigate` waits at most `timeout_ms` (default 30000, at most 120000). A server
+  that has not answered by then gets
+  `{"status": "timeout", "url", "pending_url", "stopped": true, "hint"}`: the load is
+  stopped (CDP `Page.stopLoading`) and `url` is the page the tab is still on. A
+  page that arrived but never reached `wait_until` is also `timeout`, without
+  `pending_url`: what has loaded can be read.
+- `click`, `press_key` and the other actions answer `timeout` as before; when the
+  action started a navigation that never committed, the reply adds `pending_url`
+  and `stopped` the same way. Its hint says how to go on: `navigate` to
+  `pending_url` with a larger `timeout_ms`, or repeat the action when it sent a
+  form (navigating would not send it again).
+- `stopped: false` means the stop itself failed; the hint says the tab may not
+  answer until that navigation ends.
+
+This changes one earlier behaviour: a page that was only slow used to go on
+loading after the action's `timeout_ms` had run out (with the tab unreadable
+meanwhile). It is now stopped; `navigate(pending_url, timeout_ms=...)` reaches it.
+
+Measured 2026-12-01 by `scripts/verify_stall_e2e.py` (a loopback `/hang` that
+answers nothing; Chrome 157.0.8103.38, headless, `native` and Playwright 1.65.2
+drivers, route and cdp guards): `navigate(timeout_ms=3000)` and
+`click(timeout_ms=3000)` answer within the budget plus 5 s, `read_page` reads the
+previous page within 5 s after either, a response released afterwards does not
+move the tab, and the next action works. Before this, on the same gate, the click
+answered `timeout` in time but the next `read_page` was still blocked 10 s later,
+on both drivers, and `navigate` had no budget but the driver's 30 s.
 
 ### Bot checks: `challenge`
 
@@ -441,7 +555,7 @@ What Chrome's DevTools panels show, as tools. What they return was produced by t
   log), credential headers (`Cookie`, `Set-Cookie`, `Authorization`, `*-token`, `*-key`,
   …) are always `<redacted>` — `INSPECT` does not unredact them — and bodies are never
   buffered: `network_request(body=true)` asks Chrome for one, which may already have let
-  it go.
+  it go (`body_error`).
 - **`evaluate` is gated because the guard cannot see what it does.** A `fetch()` POST is
   not a document request, so the navigation guard never judges it; the single-use
   `EVALUATE` grant, whose prompt shows the expression, is the only gate. The expression is
@@ -478,6 +592,441 @@ Captures are written atomically and pruned oldest-first
 does not fill the disk. The audit records the path and size, never the pixels.
 `read_image` fetches nothing — it captures what the element renders, so no
 request leaves the browser and nothing is gated.
+
+### Marks, scale and acting on a point
+
+`screenshot(annotate=true)` draws numbered boxes on the image for what can be acted on on
+screen and returns `marks`: per box `n` (the number drawn), `ref` (use `aria-ref=<ref>` as
+a selector), `role`, `name`, and the box as `[left, top, width, height]` in CSS pixels
+(`box_css`) and image pixels (`box_px`). The boxes come from the same tree `read_page(mode="tree")`
+reads, so a mark and a tree line name the same element; like a tree read, it replaces the
+refs of the read before it. They are drawn on the PNG (Pillow), never in the page.
+
+Every capture reports `scale`, image pixels per CSS pixel, measured from the image (the
+page's `devicePixelRatio` is not always what the driver captured at). Captures longer than
+`LYRA_BROWSER_CAPTURE_MAX_EDGE` (1568 px) are downscaled first. `click(x=, y=)` and
+`hover(x=, y=)` take pixels of the latest screenshot of the page and divide by its scale,
+for what has no element to name: a canvas, a map, a drawn button. They ask for the same
+permissions as a selector click (`submits=true`, `download=true`), the enforcement layer
+judges what they set off, and a point that is no longer on screen answers
+`outside_viewport`.
+
+Measured 2026-11-18 (Chrome 157, `scripts/verify_visual_e2e.py`, native and Playwright
+1.65.2 headless, native headful): a mark for each of the 8 controls on the test page, every
+box matching its element's rect with IoU >= 0.9, every ref clicking its own element, the
+page's `MutationObserver` silent while annotating; a dot drawn only on a canvas hit within
+2 CSS px at scale 1, downscaled to 1000 px, and at a device pixel ratio of 2; a form sent
+by a coordinate click without `submits=true` stopped before it reached the server.
+Playwright's own screenshot writes a style on the page's inputs to hide the caret (2
+mutations per capture, measured); lyra asks it not to (`caret="initial"`).
+
+### Zoom: `screenshot(region=[x, y, width, height])`
+
+A region of the latest screenshot (its pixels) is captured again on its own, rendered by
+Chrome at up to 4x (`Page.captureScreenshot` with `clip.scale`, as large as
+`LYRA_BROWSER_CAPTURE_MAX_EDGE` allows), so small text, a dense chart or a fault of a pixel
+or two gains real detail rather than being upsampled. The reply carries the zoom's own
+`scale`, `origin` (its top-left in viewport CSS pixels) and `region_css`; `click(x=, y=)` and
+`hover(x=, y=)` then take pixels of the zoomed image. A region needs a screenshot of the page
+first; an empty one answers `empty` and one that is no longer on screen `outside_viewport`.
+Nothing is written to the page.
+
+Measured 2026-11-19 with Chrome 157.0.8103.38 (`scripts/verify_zoom_e2e.py`, native and
+Playwright 1.65.2 headless, native headful under Xvfb): the zoom of four colour blocks,
+brought back to the full capture's size, differs from it by a mean of under 8/255 per
+channel at device pixel ratio 1 and 2; of 1 CSS px stripes that a capture downscaled to
+1000 px shows 67 of 119 edges, the zoom shows all 119, at 4x its density (scale 4.0 against
+0.78); a click at a point of the zoom lands within 1 CSS px of the centre of a 4x4 CSS px
+target, after scrolling and at a ratio of 2 too; a hover there reaches it; the page's
+`MutationObserver` records 0 mutations.
+
+### Did it change? `visual_change`, `capture=true`, `visual_stable`
+
+`click`, `type_text`, `press_key`, `hover`, `scroll` and `select_option` take a small
+thumbnail of the viewport before and after they act (DevTools `Page.captureScreenshot` at a
+quarter scale: no page script runs) and answer
+`visual_change: {changed, ratio, region}`, `region` being what changed as
+`[left, top, width, height]` in CSS pixels. A click that missed or did nothing says
+`changed: false` without the agent looking at an image. The after-thumbnail is taken 50 ms
+after the action; what arrives later (a fetch, a slow animation) is for
+`wait_for(visual_stable=true)` or a screenshot. The cursor's own box is left out of the
+comparison (the overlay is drawn unscaled in a clipped capture, so it is masked where it
+stands and where the capture shows it).
+
+The reply also points at the next look. `visual_change.region_px` is the same region in
+pixels of the page's latest screenshot (its scale applied, and the scroll of a full-page
+capture), so it can go straight into `screenshot(region=...)` to zoom on what changed; it is
+left out when there is no screenshot of the page, when the latest is itself a zoom, or when
+the page has scrolled since. When `screenshot(name=...)` snapshots are held and the action
+changed the page, the reply lists them (`snapshots`) and `compare_hint` names the latest:
+`screenshot(compare_to="before") shows what changed since that snapshot.` Measured
+2026-11-19 (`scripts/verify_evidence_e2e.py`, Chrome 157.0.8103.38, native and Playwright
+1.65.2, native headful): `region_px` on a toast overlaps it in the screenshot with IoU >= 0.5
+at scale 1 and downscaled to 1000 px; the hint appears for a change with a snapshot held, not
+for a no-op or with none held; evidence still adds 80-81 ms to a click at the median (N=20).
+
+`capture=true` on any of those tools also returns the image after the action, cursor and
+all (`image_path`, attached as an image for clients that render them, and its `scale` for a
+following `click(x=, y=)`).
+
+`wait_for(visual_stable=true)` waits until two thumbnails 150 ms apart are the same (web
+fonts first), up to `timeout_ms`, and answers `stable`. A `screenshot` does the same for up
+to `LYRA_BROWSER_CAPTURE_SETTLE_MS` (1000) first and says `settled: false` when the page
+was still moving.
+
+Measured 2026-11-18 (Chrome 157, `scripts/verify_evidence_e2e.py`, native and Playwright
+1.65.2 headless, native headful): a no-op click `changed: false`; a click showing a toast
+`changed: true` with the region over the toast; typing a change; a 700 ms transition
+settled within the wait, a never-ending animation answered `timeout` within 1.6 s of a 1 s
+budget. Median time evidence added to a click, N=20 clicks per arm taken in alternation
+(cursor off in both arms): 79–81 ms over four runs (native headless and headful).
+
+### Layout faults from the page itself: `inspect_layout`
+
+Looking misses what is a shade or a pixel off. `inspect_layout(selector="", max_findings=30)`
+reads the computed styles and geometry of what is visible and names three kinds of fault:
+`low_contrast` (text under WCAG AA against what is painted behind it, 4.5:1 or 3:1 for large
+text, with the ratio and both colours; disabled controls are exempt, as in WCAG 1.4.3),
+`clipped` (text cut off by its own box or by an ancestor that clips, or spilling out of the
+bordered or filled box that holds it) and `covered` (text or a control with something
+painted on top). What is behind a text comes from the page's own paint order at that point
+(`elementsFromPoint`), and colours in any CSS space (oklch, lab, `color-mix`) are converted
+through a canvas that is never attached to the page. Text over an image, a video, a canvas or
+a gradient is counted (`unknown_background`), not guessed. Not faults, by design: text that is
+not visible (scrolled out of its scroller, clipped away, `opacity: 0`, visually-hidden
+`sr-only` text), text under a sticky element or a bar fixed along a viewport edge (counted,
+`under_fixed`), a transparent
+click-catcher over a card, and text that cannot be hit-tested (`pointer-events: none`: its
+background counts as unknown, its cover check is skipped and counted). Open shadow roots are scanned; `selector` takes CSS or the other tools' `aria-ref=`,
+`text=` and `role=` forms. Each finding has `box_css` and, when there is a screenshot of the
+page, `box_px` for `screenshot(region=...)`. It only reads: no permission, nothing written to
+the page, and a control is labelled by its placeholder, `aria-label` or type, never by the
+value typed into it.
+
+Measured 2026-11-19 with Chrome 157.0.8103.38 (`scripts/verify_layout_e2e.py`, native and
+Playwright 1.65.2, headless and headful, one 1280x1400 viewport), on a page with planted
+faults and look-alikes. Found: `#c2c2c2` text on `#fafafa` (ratio under 2), pale text on an
+oklch background, a pale placeholder, faint text inside a shadow root, white on black inside
+a half-faded card (opacity applied once, to text and background alike), an absolutely
+positioned tooltip that escapes a clipping card, a visible crop; text cut off by
+`overflow: hidden` sideways and below its box, text cut off by an `overflow-x: hidden`
+parent, text spilling out of its card; text with a box over it, text under an opaque modal
+whose transparent inner box is what the hit-test returns, a button under an overlay, a button
+under a fixed chat bubble, and a password field and a textarea under overlays (neither's
+content in the reply). Not reported: `#222` text, 26 px text at 3.5:1 (checked and passed),
+white on an oklch dark background, a disabled control, text over a dark canvas (also one with
+`pointer-events: none`) and on a gradient (counted as unknown), rows scrolled out of a
+scroller, `sr-only` and faded-out text, a line that scrolls inside a `pre`, a child over its
+parent's text, a card under a transparent stretched link, and text under a bar fixed to the
+viewport's edge (counted), text over a `pointer-events: none` colour scrim or a `::before`
+fill (unknown), the button beside an ellipsis, a float beside wrapped text, an invisible file
+input over its label, a checkbox, a box that scrolls sideways, a filled link's transparent `::after`
+over its card, and a `pointer-events: none` caption over a dark canvas (unknown). Element descriptors stay
+under 200 characters even for a 300-char
+id. The page's `MutationObserver` records 0 mutations; a scan of that page (about 50 cards)
+took 13-15 ms at the median (N=20), and the page script stops itself after 3.5 s
+(`truncated: "time"`) before the tool's 5 s wait runs out. Four review rounds (each finding
+verified by separate reviewers trying to refute it) found 31, 16, 11 and 2 cases; each one that
+held is fixed, and all but two (html/body overflow on a scrolled page, the time budget while
+gathering on a huge page) are pinned in the gate or the unit tests.
+
+`lyra-uat` personas do not get `inspect_layout` by default (`DEFAULT_TOOLS`): the visual eval
+measures what a model sees, and a DOM reading of contrast and overlap would answer its v2
+tasks without looking.
+
+### Before and after: `screenshot(name=...)`, `screenshot(compare_to=...)`
+
+`visual_change` compares around one action. To check a change across a reload, a rebuild
+or a fix made elsewhere, keep a capture under a name and compare a later one with it:
+`screenshot(name="before")`, make the change, `screenshot(compare_to="before")`. The reply's
+`diff` holds `changed`, `ratio` (the share of pixels that changed), `boxes` around the
+changed regions (`box_px` in the image, `box_css` in the viewport, largest first, at most
+20) and `url_changed`; the attached image is the new capture with each box outlined. An
+element that moved is one box, not one per edge. Both captures are taken with lyra's cursor
+off the screen, so its moving is not a change. Two captures at a different scroll position,
+viewport size or scale are not compared pixel by pixel: `diff` says `mismatch` and which.
+Snapshots are kept in memory only (8 at most and 48 MiB, oldest dropped) and are dropped
+when the browser closes or another session takes it.
+
+Measured 2026-11-19 with Chrome 157.0.8103.38 (`scripts/verify_compare_e2e.py`, native and
+Playwright 1.65.2, headless and headful under Xvfb): a reload of an unchanged page compares
+as `changed: false`, ratio 0; one tile of twelve moved by 3 CSS px, and one recoloured from
+`#e5e7eb` to `#d4d8de`, each gives exactly one box on that tile (IoU >= 0.5); the cursor
+moving between the captures gives no box; a scroll and a viewport change answer
+`mismatch`. `screenshot(compare_to=...)` took 283–300 ms at the median over N=20 per run,
+of which the pixel diff 19–25 ms.
+
+### The virtual cursor
+
+Before `click`, `hover`, `type_text` and `select_option` act, a cursor travels from where
+it last stood to the element's centre, and the real mouse travels the same path, so the
+page sees `pointermove`s and hover styles the way it would from a person. Then the action
+runs, and the cursor stays where it acted: a person at the window (or at the VNC viewer)
+sees what the agent pointed at, and so does the next `screenshot`, which draws it again
+after a navigation cleared it. `request_takeover` and `ask_user_to_do` take it off the
+screen. `LYRA_BROWSER_CURSOR=off` removes the cursor and the travel.
+
+It is drawn with the DevTools overlay (`Overlay.highlightQuad`), not with the page's DOM,
+so page scripts cannot see it and it cannot take a click. Measured 2026-11-18 with Chrome
+157.0.8103.38 on Linux, `scripts/verify_cursor_e2e.py`, both drivers (native, Playwright
+1.65.2), headless and headful under Xvfb: the click lands once after at least 5
+`pointermove`s; the cursor's colour is in the screenshot at the click point and on the X
+display; the page's `MutationObserver` records 0 mutations, the node count does not change
+and `read_page` text and tree are identical before and after. Median time it added to a
+click over N=20: 318–383 ms headless, 317–467 ms headful (default 300 ms travel), against
+117–213 ms for a click without it. An element inside an iframe is clicked without the
+cursor travel, since its box is in the frame's coordinates.
+
+Bot checks: the overlay and DOM agents are switched on only when the cursor first moves,
+i.e. on a pointer action, never by `open_browser` or `navigate`, so the launch and
+navigation measured under "Looking like the user's Chrome" are unchanged. Whether a site
+notices them during interaction was measured 2026-11-19 with `scripts/measure_compat.py
+--headful --cells cursor-on,cursor-off --sites etsy,hyatt --reps 5 --gap 12` (Chrome
+157.0.8103.38, native driver, `cdp` guard, Xvfb, fresh profile per visit; each visit
+navigates, waits for the page to settle, hovers at a point of a screenshot, then judges the
+page again): **etsy.com 5/5 with the cursor and 5/5 without; hyatt.com 5/5 and 5/5**, every
+page answering 200 with its own title after the hover. On one hyatt visit with the cursor the
+hover answered `blocked_by_policy` (a navigation started after it that nothing had declared)
+and the tab ended on hyatt.com's `/loyalty` page, judged fine; what started it was not traced. The cursor therefore
+stays on by default; `LYRA_BROWSER_CURSOR=off` is the switch for a site that does notice.
+
+### Measured: tasks that need sight (`docs/measurements/visual-eval`)
+
+`scripts/eval_visual.py` serves eight loopback tasks whose answer is only in pixels (a
+target drawn on a canvas, icon-only buttons, a code shown for 2.5 s, a CSS colour, a dialog
+whose close button is drawn, a chart value, text spilling out of its box, a panel that
+changes colour; the page data is obfuscated, so reading the DOM does not give it away). The
+site scores what the page saw the agent do, never the agent's own account. Each task is a
+`lyra-uat` persona run with the `claude-code` brain, headless, step budget 25, every
+episode on a fresh round of its task. `--brain scripted` is the oracle self-test, a gate:
+each task played right and wrong through a real browser, the right play accepted and the
+wrong one refused.
+
+| | `baseline.json` | `after.json` |
+| --- | --- | --- |
+| date, lyra commit | 2026-11-18, `fff31878b9d1` (before marks, coordinates, evidence and the cursor) | 2026-11-18, `85e47120e610` |
+| brain, model, Chrome | `claude-code`, Sonnet, Chrome 157.0.8103.38 | same |
+| episodes (8 tasks x 2) | 16 | 16 |
+| success rate | **0.625** (10/16) | **0.875** (14/16) |
+| `canvas_target`, `canvas_modal` | 0/2 each | 2/2 each |
+| `chart_value` | 0/2 | 0/2 |
+| the other five | 2/2 each | 2/2 each |
+
+What changed for the two canvas tasks is `click(x=, y=)` at the pixels of a screenshot.
+Both `chart_value` failures in `after.json` are the same step: the model typed the value it
+read and pressed Check with `submits=true`, which asked for permission to send a form; the
+run's closed policy answers no prompt, so it was refused (`needs_approval`) and the value
+never reached the page. Whether the values read were right is not measured, since the page
+never saw them. That refusal is the consent layer working as documented: a declared
+send is asked about even where nothing would be posted, because the declaration also
+covers a send by `fetch` that the enforcement layer cannot see. N=2 per task is small; the
+per-task numbers say which tasks moved, not by how much.
+
+### Measured: harder tasks, before and after zoom and compare (`docs/measurements/visual-eval/v2`)
+
+`scripts/eval_visual.py --suite v2` serves eight harder tasks, each answered by a click so
+that no consent prompt is involved: 4-character codes drawn 5 px tall among one-character
+near misses, the tallest of 60 bars (the top two 1 px apart), a target 2,600 px below the
+fold, labels drawn only while the pointer is over a nameless button, the one tile that moved
+1 px or was shaded slightly after Deploy, a card whose text is cut off by a box of the card's
+colour, the card whose text has the lowest contrast, and the one of 36 boxes 1-2 px out of
+line. Same harness as above (`claude-code` brain, headless, step budget 25, 2 repeats,
+Chrome 157.0.8103.38). A first cut with easier settings was solved 16/16 by Sonnet and is
+kept as `pilot-first-cut.json`.
+
+| | before (master `6765bfb`/`a1cd4c6`, no zoom or compare) | after (`6526831`, zoom and compare) |
+| --- | --- | --- |
+| Sonnet (`baseline.json` → `after.json`) | **16/16** | **16/16** |
+| Haiku (`baseline-haiku.json` → `after-haiku.json`) | **12/16** | **12/16** |
+| Haiku `tiny_find` | 1/2 | 2/2 |
+| Haiku `overlap` | 1/2 | 0/2 |
+| Haiku `regression`, `faint_text` | 1/2 each | 1/2 each |
+| Haiku, the other four | 2/2 each | 2/2 each |
+
+Sonnet solves every v2 task with plain screenshots, marks and hovers, so this suite cannot
+show a tool helping it; it shows that nothing regressed. Haiku used the new tools: in the
+after run 7 of its 16 episodes zoomed (`screenshot(region=...)`), 4 kept a named snapshot,
+and 1 compared with one. Its tiny-text task went from 1/2 to 2/2, both times after zooming
+in on the tiles; overall it stayed at 12/16. Its one `regression` miss is the same step in
+both runs: it pressed Deploy and finished without picking a tile (in the after run having
+named a snapshot first, never compared with it). N=2 per task: this says which tasks a
+model gets wrong and whether it reached for the tools, not that zoom raises a success rate.
+
+#### Haiku at 5 repeats, before and after `region_px` and `compare_hint` (`haiku-r5-*.json`)
+
+The same v2 suite with Haiku, 5 repeats per task (40 episodes), every episode recording
+which seeing options its screenshots used (counted from the server-kept trace). Before:
+master `e0d1e4a` (zoom and compare already there); after: `b6fcb83`, whose action replies
+add `visual_change.region_px` and, with a snapshot held, `compare_hint`. Both measured
+2026-11-18, Chrome 157.0.8103.38, step budget 25.
+
+| | `haiku-r5-baseline.json` | `haiku-r5-after.json` |
+| --- | --- | --- |
+| success | **32/40** (0.800) | **32/40** (0.800) |
+| `tiny_find` | 3/5 | 5/5 |
+| `regression` | 4/5 | 5/5 |
+| `faint_text` | 4/5 | 1/5 |
+| `overlap` | 1/5 | 1/5 |
+| `tall_bar`, `far_target`, `hover_tip`, `misaligned` | 5/5 each | 5/5 each |
+| episodes that zoomed (`region`) | 19 | 13 |
+| episodes that named a snapshot (`name`) | 9 | 16 |
+| episodes that compared (`compare_to`) | **0** | **5** (3 of them `regression`) |
+| episodes with marks (`annotate`) | 15 | 21 |
+| mean steps, mean seconds per episode | 12.1, 24.6 s | 11.4, 20.3 s |
+
+What the change did: Haiku went from never comparing to comparing in 5 episodes, three of
+them on the task that is about a change (`regression`, now 5/5), and it finished episodes a
+little faster. What it did not do: raise the overall rate, which is the same 32/40. The
+`faint_text` drop (4/5 to 1/5) is not a tool effect in the traces: each miss is one
+screenshot and a click on the wrong card, as in the baseline's miss; N=5 per task leaves
+room for that much swing. `overlap` (text cut off by a box of the card's colour) stays the
+hardest task for Haiku either way.
+
+### Measured: multi-step work, before and after `run_steps` (`docs/measurements/flow-eval`)
+
+Suite `flow` of `scripts/eval_visual.py` is ordinary work that takes several actions over
+more than one state of a page: a three-step wizard, a search with a category filter and
+same-named decoys, three table rows edited one by one, settings over tabs, a form in an
+iframe, a cookie banner in front of a form, a cart quantity, a form that rejects a phone
+with spaces. The page reports what was done and the server judges; nothing needs sight.
+What it measures is success and the number of calls the model made (`tool_calls`: its own
+calls; a `run_steps` call is one, however many steps it ran).
+
+Haiku r3 (`haiku-r3-baseline.json`, `haiku-r3-after.json`): claude-code brain, model
+`haiku`, 8 tasks x 3 repeats = 24 episodes each, step budget 40, UAT policy `autonomous`
+(nobody is there to approve the Add/Finish/Checkout a model declares as a send),
+Chrome 157.0.8103.38, 2026-12-01/02. Baseline on lyra b577ce2 (no `run_steps`); after on
+6026915. Medians per task, baseline -> after:
+
+| task | success | tool calls | episodes using `run_steps` | seconds | tokens (in + cache + out) |
+|---|---|---|---|---|---|
+| `flow_wizard` | 3/3 -> 3/3 | 16 -> 13 | 3/3 | 21 -> 23 | 165k -> 182k |
+| `flow_search` | 3/3 -> 3/3 | 10 -> 9 | 3/3 | 17 -> 20 | 144k -> 179k |
+| `flow_table` | 3/3 -> 3/3 | 23 -> 22 | 0/3 | 33 -> 28 | 385k -> 298k |
+| `flow_settings` | 3/3 -> 3/3 | 19 -> 21 | 1/3 | 28 -> 34 | 229k -> 304k |
+| `flow_iframe` | 3/3 -> 3/3 | 13 -> 7 | 3/3 | 18 -> 20 | 191k -> 152k |
+| `flow_cookie` | 3/3 -> 3/3 | 19 -> 17 | 1/3 | 27 -> 30 | 223k -> 233k |
+| `flow_cart` | 3/3 -> 3/3 | 9 -> 10 | 0/3 | 16 -> 21 | 132k -> 157k |
+| `flow_validation` | 3/3 -> 3/3 | 19 -> 14 | 2/3 | 31 -> 29 | 266k -> 259k |
+| **all 24** | **24/24 -> 24/24** | **16 -> 13.5** | **13/24** | **24.4 -> 28.1** | **193k -> 210k** |
+
+- Fewer calls, not less work: the median episode made 16% fewer calls, but took about 4 s
+  longer and used about 9% more tokens, and ran more actions in all (median `steps`, which the UAT budget charges per step: 17 ->
+  21.5). Cost was the same ($0.11 for 24 episodes either way).
+- Where a page's next actions are known up front (a wizard, a form in an iframe, a form to
+  fix) the model batched them; where each action changes what comes next (rows that turn
+  into editors, a cart that opens) it mostly did not.
+- Two attempts. The first after (`haiku-r3-after.attempt1.json`, lyra 29c1187) had
+  `run_steps` but Haiku never called it (0/24; median 17 calls): lyra-uat gives the brain
+  its own system prompt, so the one line in the server instructions never reached it.
+  The second added a line to lyra-uat's persona prompt and opened `run_steps`'s
+  description with what it is for; the tasks did not change.
+- The 9% more tokens is within what this measurement cannot tell apart. The baseline and
+  the first after did not batch at all (`run_steps` used 0/24 times there), yet their
+  median tokens differ by 15% (193k vs 222k). The A/B below measures the reply size on its
+  own.
+
+#### Brief and full step lists, side by side (`haiku-r5-full.json`, `haiku-r5-compact.json`)
+
+`run_steps` lists the steps that went well briefly (see `run_steps`); `full` is the whole
+reply of each step, as in r3. To compare the two without the day-to-day drift above, both
+arms ran in one systemd unit, interleaved by repeat with the first arm alternating:
+`scripts/eval_ab.sh LYRA_BROWSER_STEPS_REPLY full compact 5 ...` (the parts joined by
+`scripts/eval_merge.py`). Claude-code brain, model `haiku`, 8 tasks x 5 repeats = 40
+episodes per arm, step budget 40, policy `autonomous`, Chrome 157.0.8103.38, lyra
+7644a7f, 2026-12-02 (KST). Medians per task, full -> compact:
+
+| task | success | tool calls | steps | episodes using `run_steps` | seconds | tokens (in + cache + out) |
+|---|---|---|---|---|---|---|
+| `flow_wizard` | 5/5 -> 5/5 | 10 -> 10 | 21 -> 23 | 5/5 -> 5/5 | 24 -> 26 | 182k -> 179k |
+| `flow_search` | 5/5 -> 5/5 | 10 -> 11 | 15 -> 12 | 4/5 -> 2/5 | 22 -> 20 | 158k -> 176k |
+| `flow_table` | 5/5 -> 5/5 | 23 -> 20 | 24 -> 27 | 0/5 -> 2/5 | 30 -> 32 | 297k -> 298k |
+| `flow_settings` | 5/5 -> 5/5 | 19 -> 21 | 20 -> 22 | 0/5 -> 1/5 | 30 -> 32 | 240k -> 241k |
+| `flow_iframe` | 5/5 -> 5/5 | 9 -> 8 | 14 -> 13 | 5/5 -> 4/5 | 19 -> 21 | 154k -> 152k |
+| `flow_cookie` | 5/5 -> 5/5 | 21 -> 16 | 22 -> 17 | 2/5 -> 2/5 | 31 -> 28 | 247k -> 189k |
+| `flow_cart` | 5/5 -> 5/5 | 10 -> 8 | 11 -> 9 | 0/5 -> 0/5 | 20 -> 19 | 135k -> 135k |
+| `flow_validation` | 5/5 -> 5/5 | 18 -> 14 | 21 -> 22 | 3/5 -> 5/5 | 32 -> 30 | 256k -> 236k |
+| **all 40** | **40/40 -> 40/40** | **12.5 -> 14** | **20 -> 19.5** | **19/40 -> 21/40** | **25 -> 27** | **188k -> 208k** |
+
+- **No token difference was measured.** Total tokens, compact over full, came to 0.992,
+  with a 95% interval of 0.906 to 1.081 (bootstrap within tasks, 5,000 resamples). The
+  pooled median moves the other way (188k -> 208k) because it mixes tasks of different
+  size. Task by task, compact is lower on four, higher on three and level on one.
+- **Why the effect is too small to show.** The brief list saves about 130 characters per
+  step, and an episode ran about 5.75 steps inside `run_steps`. That is about 190 tokens
+  of reply, re-read on later turns as cached context: roughly 1.3k tokens, or about 0.6%
+  of a ~210k-token episode. Run-to-run noise at this N is about ±9%. Most of an episode's
+  tokens are page reads (about 5 `read_page` calls per episode in either arm) and their
+  growing context, not step lists.
+- Both arms kept every episode (40/40). Both made fewer calls than the r3 baseline
+  (median 16): 12.5 for full and 14 for compact. Compact remains the default for its
+  smaller replies (459 vs 1,124 characters for the five-step batch of
+  `verify_steps_e2e.py`), which this measurement neither confirms nor contradicts in
+  tokens.
+
+#### Shorter tool descriptions, side by side (`haiku-r5-docs-full.json`, `haiku-r5-docs-lean.json`)
+
+The tool descriptions were cut to their contracts (see "What a turn carries" under
+Development). To check that no model lost what it needs, the build before the cut (`full`,
+lyra d754f486f173, exported with `git archive`) and the build after it (`lean`, lyra
+5057447e7021) ran in one systemd unit, interleaved by repeat with the first arm alternating:
+`scripts/eval_ab_python.sh`, one Python interpreter per arm, each checked to import lyra
+from its own tree. The two trees differ only in description text under `src/`; the tasks
+and the harness came from the lean checkout for both arms. Claude-code brain, model
+`haiku`, Claude Code 2.1.334, 8 tasks x 5 repeats = 40 episodes per arm per suite, Chrome
+157.0.8103.38, 2026-12-02. An earlier attempt stopped at about episode 72 when its
+temporary files disappeared; none of it is used.
+
+The brain runs with `--tools ""`, and that leaves Claude Code no tool search: lyra's
+schemas go out in full with every request, whatever `ENABLE_TOOL_SEARCH` says. A one-turn
+probe the same day (generic client, `--tools ""`) measured 3.5k input tokens with no MCP
+server, 22.8k with the full build and 15.1k with the lean one (15.0k with tool search off).
+
+Flow suite (step budget 40, policy `autonomous`). Medians per task, full -> lean:
+
+| task | success | tool calls | steps | seconds | tokens (in + cache + out) |
+|---|---|---|---|---|---|
+| `flow_wizard` | 5/5 -> 5/5 | 13 -> 18 | 21 -> 25 | 25 -> 29 | 192k -> 161k |
+| `flow_search` | 5/5 -> 5/5 | 8 -> 8 | 14 -> 13 | 19 -> 18 | 155k -> 109k |
+| `flow_table` | 5/5 -> 5/5 | 20 -> 23 | 24 -> 24 | 28 -> 28 | 260k -> 215k |
+| `flow_settings` | 5/5 -> 5/5 | 19 -> 20 | 20 -> 21 | 29 -> 30 | 239k -> 209k |
+| `flow_iframe` | 5/5 -> 5/5 | 9 -> 10 | 14 -> 15 | 20 -> 16 | 158k -> 111k |
+| `flow_cookie` | 5/5 -> 5/5 | 16 -> 19 | 19 -> 22 | 29 -> 29 | 249k -> 158k |
+| `flow_cart` | 5/5 -> 5/5 | 11 -> 12 | 12 -> 13 | 20 -> 21 | 153k -> 113k |
+| `flow_validation` | 5/5 -> 5/5 | 15 -> 14 | 23 -> 22 | 31 -> 31 | 246k -> 186k |
+| **all 40** | **40/40 -> 40/40** | **13.5 -> 14.5** | **19.5 -> 21** | **25 -> 26** | **210k -> 160k** |
+
+V2 suite (step budget 25, policy `closed`). Medians per task, full -> lean:
+
+| task | success | tool calls | steps | seconds | tokens (in + cache + out) |
+|---|---|---|---|---|---|
+| `tiny_find` | 5/5 -> 3/5 | 18 -> 21 | 19 -> 22 | 38 -> 42 | 362k -> 319k |
+| `tall_bar` | 5/5 -> 5/5 | 15 -> 16 | 16 -> 17 | 27 -> 28 | 265k -> 219k |
+| `far_target` | 5/5 -> 5/5 | 11 -> 14 | 12 -> 15 | 21 -> 25 | 191k -> 180k |
+| `hover_tip` | 4/5 -> 5/5 | 13 -> 14 | 14 -> 15 | 30 -> 27 | 263k -> 173k |
+| `regression` | 3/5 -> 5/5 | 6 -> 9 | 7 -> 10 | 17 -> 15 | 94k -> 95k |
+| `overlap` | 1/5 -> 5/5 | 8 -> 10 | 9 -> 11 | 17 -> 17 | 132k -> 95k |
+| `faint_text` | 1/5 -> 5/5 | 5 -> 4 | 6 -> 5 | 12 -> 10 | 73k -> 49k |
+| `misaligned` | 5/5 -> 5/5 | 6 -> 6 | 7 -> 7 | 16 -> 16 | 124k -> 83k |
+| **all 40** | **29/40 -> 38/40** | **9.5 -> 10** | **10.5 -> 11** | **19 -> 20** | **164k -> 116k** |
+
+- **Success did not drop.** Flow: 40/40 in both arms. V2: 29/40 -> 38/40. The guard
+  allowed lean to lose one flow episode and two v2 episodes; it lost none overall.
+- **The v2 gain is not explained.** `overlap` and `faint_text` went from 1/5 to 5/5 and
+  `regression` from 3/5 to 5/5, while `tiny_find` went from 5/5 to 3/5. The full arm's
+  weak tasks are the ones `haiku-r5-after.json` was weak on (`overlap` 1/5, `faint_text`
+  1/5). The episodes used the same tools in both arms (screenshot, read_page, click; no
+  `inspect_layout`); each full-arm miss on those two tasks made one click, failed the
+  server's check and finished with the persona reporting `blocked`. At N=5 per task this
+  is a guard that passed, not a measured gain.
+- **Tokens: 24% fewer on flow, 18% fewer on v2.** Total tokens, lean over full: flow 0.764
+  (95% interval 0.719 to 0.811), v2 0.822 (0.733 to 0.917), bootstrap within tasks, 5,000
+  resamples. Lean is lower on every flow task. Cache reads per model turn (an episode's
+  cache reads over its calls + 1) fell from a median of 14.3k to 9.4k tokens on flow
+  (15.4k to 11.4k on v2), about what the shorter list saves per request. Almost all of these tokens are cache reads, so cost fell less: flow
+  $0.181 -> $0.168 for 40 episodes, v2 $0.184 -> $0.175.
+- Calls and steps did not fall: the median episode made 13.5 -> 14.5 calls on flow and
+  9.5 -> 10 on v2.
 
 ## Permissions
 
@@ -625,6 +1174,28 @@ a running browser would leave the previous holder's document loaded and still
 able to start navigations, which the guard would then judge, and charge, against
 whoever now holds the session.
 
+**What "quiet" means.** Quiet is measured from the end of the session's last call, and
+only while it has no call in flight and its window is not with the person:
+- A call that outlasts the timeout is working, not gone. That covers a slow page, a long
+  `wait_for`, or a consent dialog the person has not answered yet.
+- A window handed to the person is theirs for as long as they take: a `request_takeover`
+  not yet resumed, or an `ask_user_to_do` turn the agent has not taken back. Its session
+  is never let go meanwhile. Its quiet time starts again when the call that takes the
+  window back ends.
+- This holds with spaces off (the holder) and on (each space).
+
+`scripts/verify_idle_e2e.py` proves it with a 3 s timeout and two streamable-HTTP
+clients, on both drivers. The long-call case runs headless and headful, and the takeover
+and `ask_user_to_do` cases run headful under xvfb. While A is busy or handed over, B's
+calls do not let A go, and nothing is audited as `owner_timed_out`. Once A is quiet past
+the timeout, A is let go as before (2026-12-02, Chrome 157.0.8103.38). Before this, quiet
+counted from the start of the last call, so a call in flight or a window with the person
+could be closed mid-way.
+
+That is the default. With `LYRA_BROWSER_SPACES=1` the server serves several sessions at
+once instead, each in a space of its own; see
+[Spaces](#spaces-several-sessions-one-browser-lyra_browser_spaces).
+
 **Who is answering.** `auto` asks the user through MCP elicitation, where the
 model cannot forge the answer. Only a client that cannot be asked at all — no
 elicitation handler, no live request — falls back to honouring `confirm=true`,
@@ -701,6 +1272,139 @@ the user's sign-in, CAPTCHA or payment navigates as theirs (`user_driven`, `reas
 so does closing the browser or handing it to another session. Without this, a user asked
 to sign in clicked "Log in" and nothing happened: the guard measured their form POST
 against the agent's grants, which held no `SUBMIT`.
+
+## Spaces: several sessions, one browser (`LYRA_BROWSER_SPACES`)
+
+By default one MCP session drives the browser at a time and the rest get
+`session_conflict` (see Permissions). With `LYRA_BROWSER_SPACES=1`, one server serves
+several sessions at once — several agents connected to the same `lyra-browser --http`,
+say — and each gets a **space** of its own in the one logged-in browser, made on its
+first call. Off by default: it is opt-in while real use measures it.
+
+| | per space | shared |
+|---|---|---|
+| Tabs | its own tabs and their popups; headful, its own window | — |
+| Grants | what its session was approved for | — |
+| Navigation judging | by the space that owns the tab a request came from | — |
+| Refusals (`blocked_by_policy`), captures (`screenshot(name=...)`) | its own | — |
+| Console and network log (`console_messages`, `network_requests`, `network_request`, `export_har`) | its own tabs' entries, its own console switch | — |
+| Native dialogs (`handle_dialog`, a reply's `dialogs`) | answered by its armed answer, reported to it | the one listener |
+| Hand-off (`ask_user_to_do`, `request_takeover`, `resume_after_takeover`) | stands down that space's tools and waves through that space's tabs only | — |
+| Downloads | paid for by the owner of the tab they arrived on | the download dir |
+| Cookies, local storage, the profile, the screen | — | one browser, one profile |
+
+- **How requests are attributed.** Spaces always use the `cdp` guard (on every driver):
+  the sidecar names the tab each document request came from, a popup takes its opener's
+  space the moment it attaches (`rel="noopener"` too — Chrome still reports the opener)
+  and an out-of-process iframe its page's. Playwright's route hands the guard no frame for
+  a popup's first request, so `route` cannot do this. A request no space owns — a tab the
+  user opened, one opened from outside the browser, a service worker — is judged against
+  nobody's grants, and refused: no operator list, autonomous channel or user's turn
+  stands in for an owner.
+- **Tabs.** `tabs` lists only the caller's tabs, numbered as in the whole browser;
+  another session's tab, or the user's, answers `not_your_tab`. Every tool acts on the
+  caller's current tab.
+- **Ending.** `close_browser` closes the caller's tabs and drops its grants; a space idle
+  past `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` is let go the same way on another session's
+  next call. Idle means no call in flight and no window with the person, counted from
+  the end of its last call (see What "quiet" means, under Permissions). The browser itself
+  closes only when nobody else has a tab.
+- **The console and network log.** Each entry belongs to the space whose tab it came
+  from. A popup's first requests, recorded before the popup is adopted, are attributed
+  when they are first read. A space reads its own entries only. Another space's request
+  id answers `not_found`, and its traffic is left out of an `export_har`. An entry of a
+  tab no space owns is shown to nobody. `console_messages(capture=true)` turns capture
+  on for the caller's tabs only, so one session never sends `Runtime.enable` to
+  another's pages. Request numbers are shared across spaces, so a gap in `seq` shows
+  only that something else was recorded.
+- **Native dialogs.** One listener still answers every dialog in the browser. That is
+  the only place a popup's first-script dialog is seen. What it answers with is the
+  space's own. A dialog raised on a space's tab gets that space's armed answer
+  (`handle_dialog`) while that space's call acts, else the default, and only that
+  space's next reply reports it. Another space's call in between neither spends the
+  answer nor lets it lapse. A dialog on a tab no space owns gets the default and is
+  reported to nobody.
+- The audit trail tags each navigation verdict with `space` (a label such as `s-1a2b3c4d`,
+  never the session id) and records `unattributed` for a request no space owns.
+
+Measured 2026-12-02 by `scripts/verify_spaces_e2e.py` (two real streamable-HTTP MCP
+clients on one server; Chrome 157.0.8103.38; `native` and Playwright 1.65.2 drivers):
+32 checks headless and 40 headful (under xvfb), all passing on both drivers. The
+console and network log per space added 15 checks, and dialogs per space 10 more. They
+ran on 2026-12-02 on both drivers: 57 checks headless (`native` and Playwright 1.65.2) and
+65 headful (`native`), all passing. Among them: A's console line, request, request id
+and HAR entries are not B's to read, and B's console switch is its own. A armed a yes,
+then B's confirm, raised in B's call in between, got the default. A's next call got A's
+yes, and B was never told of A's dialog. Also among them:
+A's approval for a site does not carry B there, and a link B clicks to it on B's own
+page is refused by the guard while the same link clicked by A goes through; B's refusal
+during A's in-flight navigation leaves A's `ok`; A's popup is A's and invisible to B; the
+user's tab is `not_your_tab` to both; A's hand-off lets the user's navigation in A's
+window through and nothing of B's; A's takeover stands down A's tools, not B's; the
+spaces have separate windows headful; and with spaces off the second session still gets
+`session_conflict`.
+
+### Several stdio sessions: `lyra-browser --shared` (`LYRA_BROWSER_SHARED`)
+
+A client that starts its server over stdio, as Claude Code does once per session, gets
+a browser of its own, and the second gets a profile without the logins. With
+`--shared` (or `LYRA_BROWSER_SHARED=1`; the Claude Code plugin's option "Share one
+browser between sessions"), that process is only a stdio proxy. It connects to one
+server per user and data dir, with spaces on, and starts it when none answers. Each
+session is a space in the one browser (`src/lyra_browser/shared.py`).
+
+- **Channel.** Unix sockets in `$XDG_RUNTIME_DIR/lyra-browser` (directory 0700,
+  sockets 0600; a directory that is not this user's alone is refused). There is no
+  TCP port, so no other local user's process can reach the logged-in browser.
+  Without `XDG_RUNTIME_DIR` (macOS), the session says so on stderr and serves
+  itself alone, as without `--shared`.
+- **Consent.** Each session's dialogs go to that session. Toward the server, the
+  proxy declares only what its own client declared (elicitation, sampling, roots).
+  A client without dialogs is not handed one, and its calls do not fall back to the
+  model's own `confirm`.
+- **Bypass.** Claude Code's bypass field is carried per call: it lifts the dialog
+  for the call that carries it, not for the session or for others.
+- **Lifetime.** Each proxy holds a lifeline connection, which the kernel closes
+  however the proxy ends. The server exits when none has been held for
+  `LYRA_BROWSER_SHARED_IDLE` seconds (60), closing the browser. Starting and
+  stopping share one lock, so two sessions never start two servers, and a stale
+  socket from a killed server is cleared. If the server dies under a connected
+  session, that session's next call waits for a new one in a new browser. Its old
+  approvals and tabs are gone with the old browser.
+- **Configuration.** The first session's flags and environment configure the server
+  for everyone who joins it.
+
+Measured 2026-12-02 by `scripts/verify_shared_e2e.py`: three real stdio clients
+(`python -m lyra_browser --shared`) on a private socket dir and data dir, Chrome
+157.0.8103.38, `native` and Playwright 1.65.2 drivers, headless. 29 checks, all
+passing on both drivers:
+
+- The first session started the server in 1.6 to 1.7 s.
+- One server and one Chrome served all three, all on the shared profile.
+- A's dialog approved A's navigation and B's declined B's. The client without
+  elicitation was never shown one: the audit gives elicit/approved, elicit/declined,
+  and "declares no elicitation", each in its own space.
+- B could not list or switch to A's tab.
+- The bypass field lifted A's dialog for that call only.
+- A screenshot's image block came through the proxy.
+- With every session gone, the server exited within 8 s, its sockets and Chrome with
+  it.
+- After `kill -9` a connected session's next call worked in a new server, and so did
+  a new session starting on the stale socket.
+
+The same, with the client it is for: `scripts/verify_shared_claude_e2e.py` ran two
+concurrent `claude -p` sessions (Claude Code 2.1.334, model haiku) on 2026-12-02. The
+result is in `docs/measurements/plugin/shared-claude.json`.
+
+- Setup: the plugin was loaded with `--plugin-dir`, and its option set the way a person
+  does it (`claude plugin configure ... --values-stdin`) in a private
+  `CLAUDE_CONFIG_DIR`. Each session had its own approving Elicitation hook.
+- Each session read the word on its own loopback page.
+- One server and one Chrome served both, in two distinct spaces by the guard's
+  attribution. Each session's two consent forms reached its own hook.
+- The first run found an audit fault, fixed with it. A navigation verdict's top-level
+  `space` named whichever session started the browser, because the guard runs in the
+  context that session created. A verdict now keeps the space of the tab it judged.
 
 ## Guard backends
 
@@ -912,6 +1616,16 @@ What `native` does differently, on purpose:
 - **The same switches as Playwright otherwise.** The list was measured from Playwright
   1.64's launch. It keeps a shared profile's cookies readable across drivers and keeps
   the back/forward cache off, which the guard relies on.
+- **The browser ends with the server.** `native` talks to Chrome over a port, but on
+  Linux and macOS it also hands Chrome a `--remote-debugging-pipe` and keeps the other
+  end. Nothing is sent on that pipe. When the server's process ends, however it ends, the
+  pipe closes and Chrome shuts down as if closed, and its two `chrome_crashpad_handler`
+  processes go with it. With the port alone, a server killed with a browser open left the
+  whole browser running on the profile. That measured 15 Chrome processes and the
+  crash handler, alive 5 s later. `scripts/verify_browser_e2e.py` checks both drivers after
+  `close_browser` and after a server's SIGKILL: none of that browser's crash handlers are
+  alive after 5 s, and none of its processes after 10 s (2026-12-02, Chrome
+  157.0.8103.38, Linux; Playwright 1.65.2 already did this through its own pipe).
 
 Status: default. Selectors are css (open shadow roots pierced), `text=`,
 `role=…[name=…]` (from Chrome's accessibility tree), `xpath=`, `id=`, `data-testid=`,
@@ -919,6 +1633,48 @@ Status: default. Selectors are css (open shadow roots pierced), `text=`,
 refused by name. `read_page(mode="tree")` matched Playwright's on 75 of 75 elements in the
 same in-view order, and its refs reach into same-site and cross-site iframes
 (`python scripts/verify_native_parity_e2e.py`).
+
+**How fast a tree read is.** `native` builds the tree from Chrome's accessibility tree
+(`Accessibility.getFullAXTree`). Each element's box and each link's href come from one
+`DOMSnapshot.captureSnapshot` per frame, sent together with the accessibility tree. It used
+to ask for them one element at a time, which meant thousands of DevTools round trips per
+read on a long page.
+
+`python scripts/measure_tree_latency.py` measures this on loopback pages of cards. Each card
+has a heading, a link, a button and a field, under a bar of 50 links. It reads each page's
+whole tree 7 times on each driver after a warm-up, with both browsers open and the drivers
+taking turns, so host load hits both. Headless, Chrome 157.0.8103.38, 2026-12-02. Before is
+`docs/measurements/tree-latency/before.json` (lyra ba2a2737d050); after is
+`docs/measurements/tree-latency/after.json` (lyra 906256777d63). Median seconds:
+
+| tree elements | before: native / Playwright | after: native / Playwright |
+|---|---|---|
+| 450 | 0.32 / 0.12 (2.60x) | 0.12 / 0.08 (1.53x) |
+| 2,050 | 0.84 / 0.26 (3.26x) | 0.47 / 0.27 (1.77x) |
+| 6,050 | 3.39 / 1.16 (2.94x) | 1.31 / 0.73 (1.80x) |
+
+- **Compare the ratios, not the seconds across runs.** The two runs saw different host
+  load: Playwright's own reads were up to twice as slow in the before run.
+- **The tree a model reads did not change.** On every page, native's tree text hashes the
+  same before and after: the same lines, refs and in-view order.
+- **What is left is mostly Chrome's.** On the 6,050-element page the accessibility tree is a
+  12 MB reply that took about 0.65 s to arrive in a profile of the same page, and the DOM snapshot about 0.1 s more.
+- **Some boxes changed, towards Playwright's.** An inline element's box is now its border
+  box, padding included, and a link that wraps over several lines gets its whole extent.
+  Before, it got its text's quad, and for a wrapped link only the first line's. Measured on
+  2026-12-02 against Playwright on the same live pages:
+  - MDN's `<a>` page: all 48 changed boxes are nearer Playwright's, and 45 equal it.
+  - github.com/python/cpython: all 17 equal it.
+  - Wikipedia's Python article: 900 of 1,017 are nearer. Most of the rest are wrapped
+    links, which Playwright measures differently again.
+
+  No element lost or gained a ref. A box that has no layout object of its own, such as a
+  `display: contents` table cell, is still measured one element at a time. So is a control
+  inside a user-agent shadow root.
+- **Real pages are faster too.** Wikipedia's Python article went from 1.09 s to 0.88 s and
+  Hacker News from 0.46 s to 0.14 s. A loopback article of 3,000 paragraphs and few links
+  took the same time (1.1 s): there, nearly all the work was always Chrome's accessibility
+  tree.
 
 The repo's own gates run on it with `LYRA_BROWSER_DRIVER=native python
 scripts/verify_<gate>_e2e.py`, or with `--driver native` where a gate has that flag.
@@ -949,6 +1705,31 @@ runs it decides that the agent may act as them on those sites. `--client` and
 `--data-dir` pick whose lyra profile receives it, as for the server. `open_browser`
 then reports `imported_from` and says, in its note, that on those sites the agent
 acts as the user.
+In Claude Code, `/lyra-browser:import-profile` walks through the same commands.
+
+**The first open asks.** The first `open_browser` on an empty lyra profile (never
+imported into, never asked about, no cookie file yet) lists the browser profiles on
+this machine and asks the user, by MCP elicitation, whether to import one before the
+window opens. The question goes to the client and the answer comes from it, so the
+model neither sees the list nor answers it; the reply only carries `profile_import`
+(`imported`, `skipped`, `failed` with a reason, or `unanswered`). Skip is the default,
+and an accept without a choice (an approval-only client such as Hermes) is a skip.
+It is not asked under the `autonomous`, `legacy` or `off` consent channels, in Claude
+Code's bypass mode, from a client without elicitation, or with
+`LYRA_BROWSER_FIRST_RUN_IMPORT=off`; UAT runs never ask. An answer either way is
+kept in `<data_dir>/profile-first-run.json`, so it is asked once. A failed import (a
+locked keyring, say) leaves the window on lyra's empty profile and is offered again
+next time.
+
+**Sync on open (opt-in).** With `LYRA_BROWSER_PROFILE_SYNC=1` (the plugin's "Sync the
+imported profile" option), each `open_browser` that launches the browser compares the
+imported profile's files with what the last import read (`source_stamp` in
+`profile-import.json`: sizes and times of the cookie file and the storage trees) and,
+when they changed, imports it again with the same browser, profile and sites. The
+reply's `profile_sync` says `synced`, `unchanged`, `skipped` or `failed` (with a
+reason); it never prompts, never unlocks a keyring, and a sync that cannot run leaves
+the profile as it was. Like any re-import it replaces lyra's own cookies for the
+sites in scope.
 
 What moves, from `<profile>` into lyra's `profile/Default`, and nothing else:
 
@@ -1038,9 +1819,20 @@ throwaway keyring.
 | `LYRA_BROWSER_CAPTCHA_SOLVER` | — | `module:function` of a solver an interactive bot check is handed to when nobody is watching. None is shipped; see [Bot checks](#bot-checks-challenge). |
 | `LYRA_BROWSER_CONSENT_TIMEOUT` | `300` | Seconds a prompt waits for an answer before it counts as a denial (`timed out waiting for the user`). The tool call is held that long, so for an unattended Hermes gateway set it lower — e.g. `60`. |
 | `LYRA_BROWSER_RELEASE_GRACE` | `2` | Seconds before a finished action's unused single-use scope is reclaimed. |
-| `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` | `900` | Seconds a session may hold the browser without using it. Handing it on closes the window. |
+| `LYRA_BROWSER_STEPS_REPLY` | `compact` | `full`: `run_steps` lists every step's whole reply instead of the brief form. See `run_steps`. |
+| `LYRA_BROWSER_SHARED` | off | On (or `lyra-browser --shared`): a stdio server becomes a proxy to one per-user server (spaces on) that every session of the same data dir shares, started if absent. See Spaces, "Several stdio sessions". |
+| `LYRA_BROWSER_SHARED_IDLE` | `60` | Seconds the shared server stays up after its last session has gone. |
+| `LYRA_BROWSER_SPACES` | off | On: serve several MCP sessions at once, each in its own space (tabs, grants, hand-off, window) of the one browser; takes the `cdp` guard. See Spaces. |
+| `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` | `900` | Seconds a session may hold the browser quiet: no call in flight and no window with the person (a takeover or an `ask_user_to_do` turn), counted from the end of its last call. Handing it on closes the window. |
 | `LYRA_BROWSER_CAPTURE_DIR` | — | Where `screenshot`/`read_image` write PNGs. Default: hermes `$HERMES_HOME/cache/browser` (where Hermes' vision may read), else `<data_dir>/captures`. |
 | `LYRA_BROWSER_CAPTURE_KEEP` | `200` | Captures kept on disk; oldest are deleted first. `0` keeps all. |
+| `LYRA_BROWSER_CAPTURE_MAX_EDGE` | `1568` | Captures longer than this on either edge are downscaled; `scale` in the reply says by how much. `0` keeps full size. |
+| `LYRA_BROWSER_EVIDENCE` | on | Action replies carry `visual_change` (see Seeing the page). `off` skips the two thumbnails per action. |
+| `LYRA_BROWSER_CAPTURE_SETTLE_MS` | `1000` | How long a `screenshot` first waits for the page to stop changing on screen. `0` captures at once. |
+| `LYRA_BROWSER_CURSOR` | on | The virtual cursor (see Seeing the page): a pointer drawn with the DevTools overlay that travels to each click, hover, typed field and picked option, the real mouse moving along the same path. `off` removes both. |
+| `LYRA_BROWSER_CURSOR_MS` | `300` | How long the cursor takes to travel to a target. |
+| `LYRA_BROWSER_FIRST_RUN_IMPORT` | on | The first `open_browser` on an empty profile offers the user's own browser profiles to import, by elicitation (see Using your own Chrome logins). `off` never asks. |
+| `LYRA_BROWSER_PROFILE_SYNC` | off | `1`: each launch re-imports the imported profile when its files changed since the last import. |
 | `LYRA_BROWSER_DOWNLOAD_DIR` | — | Where declared downloads are saved. Default `<data_dir>/downloads`. |
 | `LYRA_BROWSER_DOWNLOAD_KEEP` | `200` | Saved downloads kept; oldest are deleted first, and only files this server saved (tracked in a ledger in the dir). `0` keeps all. |
 | `LYRA_BROWSER_DOWNLOAD_MAX_BYTES` | `209715200` | Largest file a download may be (200 MiB); a bigger one is cancelled and answered `download_failed` (`too_large`). |
@@ -1065,7 +1857,7 @@ lyra-uat run examples/uat/demo/run.yaml      # one persona, Claude Code plays it
 lyra-uat batch examples/uat/demo/batch.yaml  # two personas in parallel, one process each
 ```
 
-A run leaves a directory: `report.json` (and `report.md`), `trace.jsonl`, `events.jsonl`, `captures/`, `network.jsonl`, `console.jsonl`, and the browser's own `audit.jsonl`. Persona, target, brain, hooks and limits are YAML or JSON; `lyra-uat schema run|batch|report` prints the JSON Schemas. A run that should act without anyone to ask sets `target.policy: autonomous`; the default is `closed`, which keeps the run on its trusted sites. Details, the report format and each brain's requirements are in [docs/UAT.md](https://github.com/Intrect-io/lyra-browser/blob/master/docs/UAT.md).
+A run leaves a directory: `report.json` (and `report.md`), `trace.jsonl`, `events.jsonl`, `captures/`, `network.jsonl`, `console.jsonl`, and the browser's own `audit.jsonl`. Persona, target, brain, hooks and limits are YAML or JSON; `lyra-uat schema run|batch|report|export` prints the JSON Schemas. Spec `asserts` judge the final page without the model; `lyra-uat export` writes a versioned record for a benchmark and `lyra-uat replay` re-runs a run's own calls to check the judgement holds. A run that should act without anyone to ask sets `target.policy: autonomous`; the default is `closed`, which keeps the run on its trusted sites. Details, the report format and each brain's requirements are in [docs/UAT.md](https://github.com/Intrect-io/lyra-browser/blob/master/docs/UAT.md).
 
 ## Headless mode
 
@@ -1202,9 +1994,13 @@ pre-commit install # enable hooks
 
 Real-browser gates live in `scripts/verify_*_e2e.py`, for
 example `python scripts/verify_browser_e2e.py --headless-only`, or headful under
-`xvfb-run -a`. `.github/workflows/browser-gates.yml` runs thirteen of them nightly
+`xvfb-run -a`. `.github/workflows/browser-gates.yml` runs twenty-two of them nightly
 (and on demand) for both drivers, on ubuntu with Xvfb; a red nightly run is the signal
-that a driver change regressed something the fake-page unit suite cannot see.
+that a driver change regressed something the fake-page unit suite cannot see. On the
+native row it also runs `verify_native_parity_e2e.py` and keeps a tree-read timing record
+(`scripts/measure_tree_latency.py`, `tree-latency.json` in the run's evidence; a hosted
+runner's timing is a record, not a gate). `verify_shared_e2e.py` stays local: it needs
+a per-user runtime directory a hosted runner does not promise.
 `python scripts/verify_vnc_e2e.py` is the persistent-display gate: its own Xvfb and
 x11vnc on a free display and loopback port, never the host's install.
 
@@ -1214,6 +2010,45 @@ x11vnc on a free display and loopback port, never the host's install.
   at N=10, out-of-process iframes, service workers, large uploads, kill-the-socket
   fail-closed, a sidecar that cannot start, and what another local process can do with the
   debugging port. `scripts/measure_compat.py` is the etsy/hyatt measurement above.
+
+- **What a turn carries** — `python scripts/measure_context.py [--json PATH]` measures
+  lyra's tool list as each client receives it. It connects an in-memory MCP client, so
+  middleware such as claude-code's `consent_override` is counted. It also measures the
+  server instructions, and the same for lyra-uat's default tool set and its persona
+  system prompt. It uses a temporary data dir and starts no browser.
+  `docs/measurements/context/before.json` was taken on 2026-12-01 (UTC) at lyra
+  3f88ec6497fb:
+
+  | client | tool list (chars) | of which description text |
+  |---|---|---|
+  | generic, hermes, remote | 48,675 | 32,858 (68%) |
+  | claude-code | 59,041 | 41,066 (70%) |
+  | lyra-uat default set | 34,392 | 23,784 (69%) |
+
+  The tool descriptions now state each tool's contract and nothing more. What a model
+  must keep is pinned by `tests/test_tool_contracts.py`, together with the budget:
+  description text at most 40% of the above, the whole list at most 60%. The long-form
+  guidance moved to this README and the plugin's skill.
+  `docs/measurements/context/after.json` (2026-12-02):
+
+  | client | tool list (chars) | of which description text |
+  |---|---|---|
+  | generic, hermes, remote | 28,080 (58%) | 12,263 (37%) |
+  | claude-code | 32,518 (55%) | 14,543 (35%) |
+  | lyra-uat default set | 18,988 (55%) | 8,380 (35%) |
+
+  At ~4 characters a token that would be about 5.1k fewer tokens per turn for a client
+  that sends every schema with each request as a generic client, and 6.6k as claude-code
+  with tool search off. The estimate runs low for JSON schemas: a one-turn `claude -p`
+  probe measured 22.8k -> 15.1k input tokens for the generic client, 7.7k fewer (see
+  "Shorter tool descriptions, side by side").
+
+  The lyra-uat persona system prompt is another 5,298 characters. A client that sends
+  every schema with every request pays for the whole list on every turn: Hermes, a
+  generic MCP client, Claude Code with tool search off, and lyra-uat's claude-code
+  brain, whose `--tools ""` leaves Claude Code no tool search. What the cut did to a
+  model's success and tokens is measured in `haiku-r5-docs-lean.json` (see "Shorter tool
+  descriptions, side by side").
 
 - **Real-sites gate** — `python scripts/verify_realsites.py` (needs the internet) visits ten
   live sites and a loopback control, reads each as a tree and as text, clicks its first

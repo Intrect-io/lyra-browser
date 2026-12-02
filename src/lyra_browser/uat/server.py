@@ -76,10 +76,13 @@ def build_config(spec: RunSpec, run_dir: Path) -> Config:
         denied_origins=tuple(spec.target.deny_origins),
         # Unattended: nobody answers, so a prompt is a refusal — fail fast.
         consent_timeout_s=1.0,
+        # A persona starts from its own profile, never the operator's logins.
+        first_run_import=False,
         trusted_origins=tuple(spec.all_trusted_origins()),
         trusted_send_origins=tuple(spec.target.trusted_send_origins),
         guard_backend=spec.guard_backend,
         driver=spec.driver,
+        steps_reply=spec.steps_reply,
         # Every capture is evidence; nothing is pruned during a run.
         capture_keep=0,
         captcha_solver=spec.target.captcha_solver,
@@ -108,7 +111,7 @@ def read_run_file(path: Path) -> tuple[RunSpec, Path]:
 
 
 def make_recorder(spec: RunSpec, run_dir: Path) -> RunRecorder:
-    return RunRecorder(
+    recorder = RunRecorder(
         run_dir,
         step_budget=spec.persona.step_budget,
         entry_url=spec.persona.entry_url,
@@ -116,6 +119,8 @@ def make_recorder(spec: RunSpec, run_dir: Path) -> RunRecorder:
         auto_screenshot=spec.limits.auto_screenshot,
         prior_finding_ids=[f.id for f in spec.prior_findings],
     )
+    recorder.assertions = list(spec.asserts)
+    return recorder
 
 
 async def build_uat_server(
@@ -189,6 +194,14 @@ async def build_uat_server(
         }
 
     recorder.browser_info = browser_info
+
+    # run_steps runs its steps inside one MCP call: each goes through the recorder too,
+    # so it is budgeted, guarded (a card number in a typed step) and traced on its own.
+    async def step_hook(tool: str, args: dict, batch: dict, call) -> Any:
+        refusal, result = await recorder.around(tool, args, call, batch=batch)
+        return refusal if refusal is not None else result
+
+    ctx.step_hook = step_hook
     # Vision is the outer layer: it attaches the image after the recorder has
     # seen — and traced — the plain result.
     if spec.limits.vision == "on_demand":
