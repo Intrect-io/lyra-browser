@@ -137,6 +137,16 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         lost = getattr(ctx.session, "guard_lost", None)
         if lost is not None:
             return lost.envelope()
+        if not ctx.consent.person_reachable():
+            # Only the person ends a takeover (resume_after_takeover), and this client
+            # cannot ask them: handing over now would freeze every acting tool for good.
+            ctx.audit.record("request_takeover", {"reason": reason}, status="unattended")
+            return _unattended(
+                "Nobody could hand the window back: this client cannot ask the user, and "
+                f"the consent channel ({ctx.config.consent_channel}) takes no other answer.",
+                "Control was NOT handed over. Use ask_user_to_do for a step the user must "
+                "do; it ends with your next action.",
+            )
         ctx.collab.takeover = True
         ctx.collab.takeover_reason = reason
         # The window is the user's now: the agent's pointer leaves it.
@@ -183,8 +193,9 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                     "status": "needs_approval",
                     "action": "resume_after_takeover",
                     "reason": f"Only the user can hand the window back. {decision.detail}",
-                    "hint": "The window stays the user's. Ask them in chat to hand it back "
-                    "from their client; do not act on the page until they have.",
+                    "hint": "The window stays the user's and nobody could be asked just "
+                    "now. Call resume_after_takeover again once they say they are done; do "
+                    "not act on the page until they have answered it.",
                 }
         ctx.collab.takeover = False
         ctx.collab.takeover_reason = ""

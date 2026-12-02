@@ -300,7 +300,13 @@ def frame_origin(request: Any, *, inherit_parent: bool = True) -> Origin:
         if not origin.is_opaque or not inherit_parent:
             return origin
         parent = frame.parent_frame
-        return parse_origin(parent.url) if parent is not None else origin
+        if parent is not None:
+            return parse_origin(parent.url)
+        # A popup's main frame on about:blank: its opener's document is what navigates
+        # it (Chrome gives the blank document the opener's origin). Only the cdp backend
+        # knows the opener; without one the frame stays opaque.
+        opener = parse_origin(getattr(request, "opener_url", "") or "")
+        return origin if opener.is_opaque else opener
     except Exception:  # noqa: BLE001
         return parse_origin("")
 
@@ -501,8 +507,37 @@ class NavigationGuard:
         Synchronous on purpose: nothing here waits, so an adapter holding a paused
         request answers it in the same turn of the event loop.
         """
-        intent = classify(request)
+        intent = classify(request) or self._unjudged_denied(request)
         return intent is None or self._judge(intent, self._key_for(request))
+
+    def _unjudged_denied(self, request: Any) -> Intent | None:
+        """A navigation ``classify`` waves through unjudged, when it goes to a denied site.
+
+        An iframe's document and a hop that stays with its origin are not judged: they are
+        the page building itself, or a request carrying on. Neither may reach a site on
+        ``denied_origins``, which no page and no earlier yes can open, so for those alone an
+        intent is made up here and ``_judge`` refuses it.
+        """
+        if not self._config.denied_origins:
+            return None
+        try:
+            if not request.is_navigation_request():
+                return None
+            url = getattr(request, "url", "") or ""
+            target = parse_origin(url)
+            if self._config.origin_denied(target) is None:
+                return None
+            return Intent(
+                capability=Capability.NAVIGATE,
+                target=target,
+                initiator=frame_origin(request),
+                subject=target,
+                method=(getattr(request, "method", "") or "GET").upper(),
+                url=url,
+                redirect_from=getattr(getattr(request, "redirected_from", None), "url", "") or "",
+            )
+        except Exception:  # noqa: BLE001 — unreadable: classify's own stance applies
+            return None
 
     def verdict_on_error(self, exc: Exception) -> bool:
         """What happens to a request the guard failed to judge: let through only when observing.
@@ -745,7 +780,7 @@ class NavigationGuard:
             return
         intent: Intent | None = None
         try:
-            intent = classify(request)
+            intent = classify(request) or self._unjudged_denied(request)
             if intent is None or self._judge(intent):
                 return
         except Exception as exc:  # noqa: BLE001 — a broken guard must not open the gate

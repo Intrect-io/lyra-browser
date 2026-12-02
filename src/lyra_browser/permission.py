@@ -107,6 +107,14 @@ class Grant:
     what makes the grant mean what the prompt said.
     """
 
+    action_scoped: bool = False
+    """Lives for the action that bought it, not for a lease (an opaque initiator).
+
+    Not spent per request, because one navigation is several: a sign-in that bounces to
+    an identity provider and back arrives at the approved site twice, both times from the
+    still-blank tab. ``release_unspent`` ends it with the action.
+    """
+
     def is_live(self, now: float) -> bool:
         if now >= self.expires_at:
             return False
@@ -129,10 +137,11 @@ class Grant:
             return False
         if self.initiator.is_opaque or initiator.is_opaque:
             # An opaque origin is never the same page twice: every blank tab and every
-            # about:blank popup reads as `about:`. Bound to one, a grant is a ticket for
-            # the one request it was approved for (``is_one_shot``), never a lease that
-            # a page-opened about:blank popup could ride to the same destination later.
-            return self.uses_left is not None and self.initiator == initiator
+            # about:blank popup reads as `about:`. Bound to one, a grant covers the one
+            # action it was approved for (single-use, or ``action_scoped``), never a
+            # lease that a page-opened about:blank popup could ride there later.
+            bounded = self.uses_left is not None or self.action_scoped
+            return bounded and self.initiator == initiator
         # A grant earned from one page does not license another page to drive the
         # same destination — that is how one approved bank visit would otherwise
         # become an open door for every hostile page afterwards.
@@ -210,8 +219,9 @@ class PermissionStore:
         Public because the consent broker must know it: a one-shot grant belongs
         to the single action that bought it, so it can never stand in as "already
         approved" for a later one. An opaque *initiator* (a blank tab, an about:blank
-        popup) makes it one-shot too: such pages are indistinguishable from each other,
-        so a lease bound to one would be a lease bound to all of them.
+        popup) makes it one-shot in that sense too: such pages are indistinguishable from
+        each other, so a lease bound to one would be a lease bound to all of them. Such a
+        grant is ``action_scoped`` rather than counted (see ``Grant``).
         """
         return (
             capability in _SINGLE_USE
@@ -227,12 +237,14 @@ class PermissionStore:
         initiator: Origin | None,
         subject: str = "",
     ) -> Grant:
+        single = self.is_one_shot(origin, capability)
         return Grant(
             origin=origin,
             capability=capability,
             expires_at=now + self._ttl_s,
-            uses_left=1 if self.is_one_shot(origin, capability, initiator) else None,
+            uses_left=1 if single else None,
             initiator=initiator,
+            action_scoped=not single and initiator is not None and initiator.is_opaque,
             # Only an origin that cannot distinguish its own URLs needs pinning.
             subject_url=subject if (origin.is_opaque and subject) else "",
         )
@@ -273,10 +285,19 @@ class PermissionStore:
         that any later POST could ride.
         """
         for entry in grants:
-            # Counted uses mark a one-shot grant, whatever made it one (the scope, an
-            # opaque destination, an opaque initiator); a lease has ``None``.
+            # Counted uses mark a single-use grant (the scope, or an opaque destination);
+            # an action-scoped one ends with its action. A lease is left alone.
             if entry.uses_left:
                 entry.uses_left = 0
+            elif entry.action_scoped:
+                entry.expires_at = 0.0
+
+    @staticmethod
+    def end_action_scoped(grants: Iterable[Grant]) -> None:
+        """End the ``action_scoped`` grants among ``grants``: the action they were for is over."""
+        for entry in grants:
+            if entry.action_scoped:
+                entry.expires_at = 0.0
 
     def revoke_all(self, session: str | None = None) -> None:
         """Drop grants — for a session, or for every session when given none."""

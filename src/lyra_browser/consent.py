@@ -209,7 +209,7 @@ class ConsentBroker:
         # Two different questions. ``lease_scope``: could the trusted list's lease hold
         # this scope at all (the destination and capability alone)? ``reusable``: may a
         # live grant answer it -- never when the action starts from an opaque page, whose
-        # grants are tickets for one request (``PermissionStore.is_one_shot``).
+        # grants end with the one action that bought them (``Grant.action_scoped``).
         # A one-shot scope belongs to the action that bought it and can never
         # answer a later one. Reading it as "already approved" turned a single
         # approved submission into an unlimited licence: nothing spends the
@@ -267,6 +267,24 @@ class ConsentBroker:
             # approval covers the request it was given for and nothing after it.
             granted = self._store.grant(session, origin, capability, initiator, subject)
         return self._record(action, origin, capability, decision, granted=granted, subject=subject)
+
+    def person_reachable(self) -> bool:
+        """Whether a ``person_only`` question could be answered at all right now.
+
+        ``off`` and ``legacy`` answer without asking, and ``auto`` falls back to the
+        model's word on a client that cannot be asked (both documented). ``elicit`` and
+        ``autonomous`` take nothing but the person's answer, so they need a live request
+        on a client that can show a prompt. ``request_takeover`` asks this first: a
+        takeover nobody could hand back would lock every acting tool until a restart.
+        """
+        if self._config.consent_channel not in ("elicit", "autonomous"):
+            return True
+        from fastmcp.server.dependencies import get_context
+
+        try:
+            return _client_can_be_asked(get_context())
+        except RuntimeError:
+            return False
 
     def _trusted_origins(self) -> TrustedOrigins:
         """The operator's parsed list, re-read whenever the config's entries change."""

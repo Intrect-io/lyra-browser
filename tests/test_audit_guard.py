@@ -96,14 +96,30 @@ class _Frame:
 
 
 class _Nav:
-    def __init__(self, url: str, frame_url: str, method: str = "GET") -> None:
+    def __init__(
+        self,
+        url: str,
+        frame_url: str,
+        method: str = "GET",
+        redirected_from: str = "",
+        parent_url: str = "",
+    ) -> None:
         self.url = url
         self.method = method
         self.post_data = "to=attacker&amount=100" if method == "POST" else None
         self.frame = _Frame(frame_url)
+        if parent_url:
+            self.frame.parent_frame = _Frame(parent_url)  # an iframe in that page
+        self.redirected_from = _Hop(redirected_from) if redirected_from else None
+        self.opener_url = ""  # set by the cdp guard for a popup
 
     def is_navigation_request(self) -> bool:
         return True
+
+
+class _Hop:
+    def __init__(self, url: str) -> None:
+        self.url = url
 
 
 class _Route:
@@ -161,6 +177,8 @@ async def test_a01_a_grant_from_a_blank_tab_licenses_its_navigation_and_no_popup
 
     # The navigation that call makes leaves from the blank tab and goes through.
     assert await _judge(guard, _Nav("https://bank.example/", "about:blank")) == ["continue"]
+    # The call ends and hands back what it bought (``released``).
+    store.release_unspent([decision.granted])
 
     # Later a hostile page opens an about:blank popup and points it at the bank. Its
     # main frame reads `about:` too, and it must not ride the approval above.
@@ -168,15 +186,15 @@ async def test_a01_a_grant_from_a_blank_tab_licenses_its_navigation_and_no_popup
     assert await _judge(guard, popup) == [("abort", "aborted")]
 
 
-async def test_a01_an_opaque_initiator_buys_a_ticket_not_a_lease(stack, client):
+async def test_a01_an_opaque_initiator_buys_the_action_not_a_lease(stack, client):
     broker, guard, store, _ = stack()
     person = client("accept", "accept")
 
     first = await broker.request(
         action="navigate", origin=BANK, capability=Capability.NAVIGATE, initiator=BLANK
     )
-    assert first.granted is not None and first.granted.uses_left == 1
-    # Released unspent (a goto that timed out, say): nothing is left for a popup.
+    assert first.granted is not None and first.granted.action_scoped
+    # The action ends unspent (a goto that timed out, say): nothing is left for a popup.
     store.release_unspent([first.granted])
     assert await _judge(guard, _Nav("https://bank.example/", "about:blank")) == [
         ("abort", "aborted")
@@ -186,6 +204,54 @@ async def test_a01_an_opaque_initiator_buys_a_ticket_not_a_lease(stack, client):
         action="navigate", origin=BANK, capability=Capability.NAVIGATE, initiator=BLANK
     )
     assert len(person.prompts) == 2
+
+
+async def test_a01_a_sign_in_that_bounces_back_to_the_site_still_arrives(stack, client):
+    """One navigation, several requests: app -> trusted IdP -> app/callback, all from the
+    still-blank tab. The approval for the app covers its return as well as its start."""
+    broker, guard, store, _ = stack(trusted=("idp.example",))
+    client("accept")
+    app = parse_origin("https://app.example/")
+    decision = await broker.request(
+        action="navigate", origin=app, capability=Capability.NAVIGATE, initiator=BLANK
+    )
+
+    chain = [
+        _Nav("https://app.example/", "about:blank"),
+        _Nav("https://idp.example/login", "about:blank", redirected_from="https://app.example/"),
+        _Nav(
+            "https://app.example/callback",
+            "about:blank",
+            redirected_from="https://idp.example/login",
+        ),
+    ]
+    for hop in chain:
+        assert await _judge(guard, hop) == ["continue"], hop.url
+
+    store.release_unspent([decision.granted])
+    assert await _judge(guard, _Nav("https://app.example/x", "about:blank")) == [
+        ("abort", "aborted")
+    ]
+
+
+async def test_a01_a_popup_is_judged_as_its_opener(stack, client):
+    """The cdp guard names a popup's opener: its blank main frame navigates as the opener's
+    page, so a site's own target=_blank link works and a hostile opener gets nothing."""
+    broker, guard, store, _ = stack()
+    client("accept")
+    decision = await broker.request(
+        action="navigate", origin=BANK, capability=Capability.NAVIGATE, initiator=BLANK
+    )
+    assert await _judge(guard, _Nav("https://bank.example/", "about:blank")) == ["continue"]
+    store.release_unspent([decision.granted])
+
+    hostile = _Nav("https://bank.example/logout", "about:blank")
+    hostile.opener_url = "https://evil.example/page"
+    assert await _judge(guard, hostile) == [("abort", "aborted")]
+
+    own = _Nav("https://bank.example/statements", "about:blank")
+    own.opener_url = "https://bank.example/account"
+    assert await _judge(guard, own) == ["continue"], "moving around the site it is on"
 
 
 async def test_a01_a_trusted_site_is_still_reached_from_a_blank_tab_without_a_prompt(stack, client):
@@ -429,3 +495,36 @@ async def test_a04_a_download_from_a_denied_site_on_the_users_turn_is_not_kept(
     await ctx.downloads.idle()
 
     assert _rows(ctx.config, "download")[-1]["status"] == "blocked"
+
+
+async def test_a04_a_denied_site_does_not_load_in_an_iframe(stack):
+    _, guard, _, _ = stack(denied=("bank.example",))
+
+    framed = _Nav(
+        "https://bank.example/account", "about:blank", parent_url="https://start.example/"
+    )
+    assert await _judge(guard, framed) == [("abort", "aborted")]
+    # Any other site still loads in a frame unjudged, as it always has.
+    other = _Nav("https://maps.example/embed", "about:blank", parent_url="https://start.example/")
+    assert await _judge(guard, other) == ["continue"]
+
+
+@pytest.mark.parametrize("channel", ["elicit", "autonomous"])
+async def test_a03_no_takeover_is_handed_over_that_nobody_could_hand_back(
+    make_ctx, tools_of, client, channel
+):
+    ctx = make_ctx()
+    ctx.config.consent_channel = channel
+    client(elicitation=False)
+    tools = await tools_of(ctx)
+
+    result = await tools["request_takeover"](reason="please sign in")
+
+    assert result["status"] == "unattended"
+    assert "hand the window back" in result["reason"]
+    assert not ctx.collab.takeover, "the agent's tools were not frozen for good"
+
+    client("accept")  # a client that can ask the person: the takeover is handed over
+    assert (await tools["request_takeover"](reason="please sign in"))["status"] == (
+        "takeover_active"
+    )

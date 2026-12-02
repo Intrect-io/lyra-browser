@@ -95,6 +95,10 @@ async def released(ctx: ServerContext, bought: list, grace_s: float | None = Non
         with ctx.session.dialogs.acting():
             yield
     finally:
+        # A grant bound to an opaque page ends with the call itself, with no grace: its
+        # navigation (and every redirect of it) is over once the call returns, and any
+        # time left is time an about:blank popup could ride it.
+        ctx.perms.end_action_scoped(bought)
         if grace > 0:
             # An async context manager always has a running loop, so this needs
             # no fallback — the zero case below is the only other path.
