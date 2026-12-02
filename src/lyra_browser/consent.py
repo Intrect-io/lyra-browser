@@ -60,6 +60,16 @@ _TRUSTABLE = frozenset({Capability.NAVIGATE, Capability.INTERACT})
 _SENDABLE = frozenset({Capability.SUBMIT, Capability.UPLOAD})
 
 
+# What a tool shows is shown whole or not asked about at all: clipped, a yes would cover a
+# tail nobody saw (more files, the rest of a script).
+MAX_SHOWN_CHARS = 4000
+
+
+def _clip_shown(text: str) -> str:
+    """For the audit row only, where a bound is harmless: the prompt never clips."""
+    return text if len(text) <= MAX_SHOWN_CHARS else text[:MAX_SHOWN_CHARS] + "… (truncated)"
+
+
 def _client_can_be_asked(ctx: object) -> bool:
     """Whether this client declared that it can show the user a prompt.
 
@@ -175,8 +185,14 @@ class ConsentBroker:
         legacy_confirm: bool = False,
         subject: str = "",
         person_only: bool = False,
+        shown: str = "",
     ) -> Decision:
         """Obtain permission for ``capability`` on ``origin``, asking only if needed.
+
+        ``shown`` is what the action will do, written by the tool rather than the model
+        (the files an upload hands over, the expression an evaluate runs). It goes into
+        the prompt above the model's ``detail`` and into the consent row, so the person
+        answers about the thing itself, not about the model's description of it.
 
         Asking is skipped when a live grant already covers the scope, and when the
         operator has listed the origin as trusted for a scope a lease can hold.
@@ -192,9 +208,16 @@ class ConsentBroker:
             # Nothing is minted: the answer clears a lock and sends no request, so a
             # grant here would only be a lease the agent got for free.
             decision = await self._ask(
-                action, origin, capability, detail, legacy_confirm, subject, person_only=True
+                action,
+                origin,
+                capability,
+                detail,
+                legacy_confirm,
+                subject,
+                person_only=True,
+                shown=shown,
             )
-            return self._record(action, origin, capability, decision, subject=subject)
+            return self._record(action, origin, capability, decision, subject=subject, shown=shown)
         denied_entry = self._config.origin_denied(origin)
         if denied_entry is not None:
             # Before every yes: a grant, a trusted list and the autonomous channel all
@@ -205,6 +228,23 @@ class ConsentBroker:
                 capability,
                 Decision(False, "denied", f"origin is on denied_origins (matched {denied_entry})"),
                 subject=subject,
+                shown=shown,
+            )
+        if len(shown) > MAX_SHOWN_CHARS:
+            # Too long to show whole, so not askable: a clipped prompt's yes would cover
+            # what was cut off. Before every channel, the lists and bypass included.
+            return self._record(
+                action,
+                origin,
+                capability,
+                Decision(
+                    False,
+                    "denied",
+                    f"what would be approved is {len(shown)} characters, over the "
+                    f"{MAX_SHOWN_CHARS} a prompt shows whole; split it",
+                ),
+                subject=subject,
+                shown=shown,
             )
         # A one-shot scope belongs to the action that bought it and can never
         # answer a later one. Reading it as "already approved" turned a single
@@ -226,6 +266,7 @@ class ConsentBroker:
                 Decision(True, "grant"),
                 granted=existing,
                 subject=subject,
+                shown=shown,
             )
 
         trusted = self._trusted_entry(origin, capability, reusable)
@@ -240,6 +281,7 @@ class ConsentBroker:
                 Decision(True, "trusted", f"operator-trusted origin (matched {trusted})"),
                 granted=self._store.grant(session, origin, capability, initiator, subject),
                 subject=subject,
+                shown=shown,
             )
 
         send_entry = self._trusted_send_entry(origin, capability)
@@ -255,15 +297,20 @@ class ConsentBroker:
                 ),
                 granted=self._store.grant(session, origin, capability, initiator, subject),
                 subject=subject,
+                shown=shown,
             )
 
-        decision = await self._ask(action, origin, capability, detail, legacy_confirm, subject)
+        decision = await self._ask(
+            action, origin, capability, detail, legacy_confirm, subject, shown=shown
+        )
         granted = None
         if decision.allowed:
             # An opaque origin gets a one-shot grant rather than a lease: the
             # approval covers the request it was given for and nothing after it.
             granted = self._store.grant(session, origin, capability, initiator, subject)
-        return self._record(action, origin, capability, decision, granted=granted, subject=subject)
+        return self._record(
+            action, origin, capability, decision, granted=granted, subject=subject, shown=shown
+        )
 
     def person_reachable(self) -> bool:
         """Whether a ``person_only`` question could be answered at all right now.
@@ -335,6 +382,7 @@ class ConsentBroker:
         legacy_confirm: bool,
         subject: str = "",
         person_only: bool = False,
+        shown: str = "",
     ) -> Decision:
         channel = self._config.consent_channel
         if channel == "off":
@@ -347,7 +395,9 @@ class ConsentBroker:
                 return self._ask_autonomous(origin, capability)
             # Autonomous answers for the open web, not for the person. Ask them if the
             # client can; with nobody to ask, the answer is no.
-            decision = await self._ask_via_elicit(action, origin, capability, detail, subject)
+            decision = await self._ask_via_elicit(
+                action, origin, capability, detail, subject, shown
+            )
             if decision.channel == "unavailable":
                 return Decision(
                     False,
@@ -357,7 +407,9 @@ class ConsentBroker:
                 )
             return decision
         if channel in ("elicit", "auto"):
-            decision = await self._ask_via_elicit(action, origin, capability, detail, subject)
+            decision = await self._ask_via_elicit(
+                action, origin, capability, detail, subject, shown
+            )
             if decision.channel != "unavailable":
                 return decision
             if channel == "elicit":
@@ -422,6 +474,7 @@ class ConsentBroker:
         capability: Capability,
         detail: str,
         subject: str = "",
+        shown: str = "",
     ) -> Decision:
         # Imported here so the module keeps importing without a live server.
         from fastmcp.server.dependencies import get_context
@@ -452,7 +505,13 @@ class ConsentBroker:
                 named = named[:_MAX_SUBJECT_CHARS] + "… (truncated)"
             where = f"{where} — {named}"
         prompt = f"Allow {action} — {capability.value} on {where}?"
-        if detail:
+        if shown:
+            # The tool's own account of what happens, before the model's reason for it,
+            # which is labelled as the agent's so it cannot pass for part of the list.
+            prompt = f"{prompt}\n{shown}"
+            if detail:
+                prompt = f"{prompt}\nThe agent's reason: {detail}"
+        elif detail:
             prompt = f"{prompt}\n{detail}"
         try:
             with anyio.fail_after(self._config.consent_timeout_s):
@@ -482,6 +541,7 @@ class ConsentBroker:
         decision: Decision,
         granted: Grant | None = None,
         subject: str = "",
+        shown: str = "",
     ) -> Decision:
         decision.granted = granted
         self._audit.record(
@@ -490,6 +550,7 @@ class ConsentBroker:
                 "capability": capability.value,
                 "consent_channel": decision.channel,
                 **({"target": loggable_url(subject)} if origin.is_opaque and subject else {}),
+                **({"shown": _clip_shown(shown)} if shown else {}),
             },
             status="allowed" if decision.allowed else "denied",
             detail=decision.detail or None,

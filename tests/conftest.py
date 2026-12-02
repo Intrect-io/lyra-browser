@@ -247,6 +247,8 @@ class FakeBrowserContext:
             )
         }
         self.granted: list[list[str]] = []
+        self.granted_origins: list[str | None] = []  # None would be every origin
+        self.cleared = 0
         self.cookie_jar: list[dict] = [
             {
                 "name": "sid",
@@ -268,6 +270,10 @@ class FakeBrowserContext:
 
     async def grant_permissions(self, permissions: list[str], origin: str | None = None) -> None:
         self.granted.append(list(permissions))
+        self.granted_origins.append(origin)
+
+    async def clear_permissions(self) -> None:
+        self.cleared += 1
 
 
 class FakeContextCDPSession:

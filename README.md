@@ -90,8 +90,16 @@ written:
   textarea does nothing. `html=true` writes markup and syncs the editor's own
   data. Leave `selector` empty to use the first editor on the page.
 - `upload_file` — attaches local files to an `input[type=file]`. A styled picker
-  usually keeps it hidden, which is fine. Missing paths are reported before
-  anything is attached.
+  usually keeps it hidden, which is fine. The `UPLOAD` prompt names each file (its
+  resolved path, so a link is named by what it points to) and its size, above the
+  model's reason (labelled as the agent's), and the approval covers exactly those: a file
+  that changed after the yes (even at the same size) is not sent, and the resolved paths
+  are what is handed over. A list too long to show whole (over 4000 characters) is not
+  asked about at all: a clipped prompt's yes would cover what was cut off. The page
+  reads the file when it sends it, so the file itself should not be rewritten until
+  then. A missing path is reported only after that prompt, so the tool
+  cannot be used to probe which files exist. `evaluate`'s prompt likewise shows the
+  expression itself.
 - `save_draft` — sends the form while keeping the item private. It names the
   control that sends (`submit`, from `read_form`'s `submitText`), first confirms
   the publish control is still on its private setting and refuses otherwise, and
@@ -568,8 +576,15 @@ What a task needs beyond reading and clicking (`src/lyra_browser/tools/tasks.py`
   `overwrite=true`, up to 1 MB.
 - `set_emulation(latitude, longitude, accuracy, locale, timezone, clear)` — what pages
   are told about place and language: `navigator.geolocation` (and the permission it
-  needs), `Intl`/`navigator.language`, the time zone. For this tab and every tab opened
-  after it. `Accept-Language` and the IP address do not change.
+  needs), `Intl`/`navigator.language`, the time zone. For the caller's tabs and every
+  tab it opens after: with spaces on, another space's tabs and the user's are never
+  touched. With spaces off the geolocation permission is granted to the origins of those
+  tabs only (never every site); with spaces on it is not granted at all, because a
+  permission belongs to the site in every tab, another space's and the user's included,
+  so the site asks the user for it (headless: refused). `clear=true`, closing the
+  browser or handing it on takes the permission back with the override, so no site is
+  left with the real position and no later holder inherits the override.
+  `Accept-Language` and the IP address do not change.
 
 Reading cookies and web storage is `storage` (DevTools, below); there is no second tool
 for it. `scripts/verify_task_tools_e2e.py` is the real-browser gate.
@@ -640,6 +655,11 @@ model as its text blocks, so a base64 PNG inside the JSON arrives as tens of
 thousands of tokens of prose and no picture. A path costs nothing, and a client that
 can read the server's files attaches the file to the model's next turn as an image.
 Captures go to `<data_dir>/captures` unless `LYRA_BROWSER_CAPTURE_DIR` says otherwise.
+Everything lyra keeps there is from the person's logged-in browser, so the data dir and
+every directory lyra makes for captures, HARs, downloads, deliverables, the audit trail
+and a profile import's staging is owner-only (0700), and each file it writes is 0600,
+whatever the umask. An existing data dir is closed to 0700 when lyra starts; a download,
+capture or deliverables dir the operator made elsewhere keeps the mode they gave it.
 `inline=true` adds the base64 for a client with no access to this filesystem.
 
 Captures are written atomically and pruned oldest-first
@@ -1357,7 +1377,7 @@ first call. Off by default: it is opt-in while real use measures it.
 | Console and network log (`console_messages`, `network_requests`, `network_request`, `export_har`) | its own tabs' entries, its own console switch | — |
 | Native dialogs (`handle_dialog`, a reply's `dialogs`) | answered by its armed answer, reported to it | the one listener |
 | Hand-off (`ask_user_to_do`, `request_takeover`, `resume_after_takeover`) | stands down that space's tools and waves through that space's tabs only | — |
-| Downloads | paid for by the owner of the tab they arrived on | the download dir |
+| Downloads | paid for by, and reported only to, the owner of the tab they arrived on | the download dir |
 | Cookies, local storage, the profile, the screen | — | one browser, one profile |
 
 - **How requests are attributed.** Spaces always use the `cdp` guard (on every driver):

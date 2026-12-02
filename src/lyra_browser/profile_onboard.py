@@ -34,6 +34,7 @@ from typing import Any
 
 from . import profile_import
 from .bypass import bypass_active
+from .private import private_dir, write_private
 from .profile_import import (
     TARGET_PROFILE,
     ImportError_,
@@ -106,12 +107,11 @@ def _lock_held_by_other(config: Any) -> bool:
 
 
 def _remember(config: Any, answer: str) -> None:
-    config.data_dir.mkdir(parents=True, exist_ok=True)
+    private_dir(config.data_dir)
     path = config.data_dir / FIRST_RUN_NAME
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(
-        json.dumps({"answer": answer, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n",
-        encoding="utf-8",
+    write_private(
+        tmp, json.dumps({"answer": answer, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n"
     )
     tmp.replace(path)
 

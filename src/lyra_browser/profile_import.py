@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config, parse_trusted_origins
+from .private import private_dir, private_file, write_private
 
 # The file beside the profile that says where its imported part came from.
 SIDECAR_NAME = "profile-import.json"
@@ -545,7 +546,7 @@ def snapshot_tree(
 
 
 def _copy_tree(source: Path, dest: Path, keep: Callable[[Path], bool]) -> None:
-    dest.mkdir(parents=True, exist_ok=True)
+    private_dir(dest)
     for entry in source.iterdir():
         if entry.name == "LOCK" or not keep(entry):
             continue
@@ -554,6 +555,7 @@ def _copy_tree(source: Path, dest: Path, keep: Callable[[Path], bool]) -> None:
             _copy_tree(entry, target, lambda _p: True)
         elif entry.is_file():
             shutil.copy2(entry, target)
+            private_file(target)
 
 
 # --------------------------------------------------------------------------- cookies
@@ -601,6 +603,7 @@ def build_cookies(
         schema = _schema(src)
         if current is not None:
             shutil.copy2(current, out)
+            private_file(out)
             dst = sqlite3.connect(out)
             if _schema(dst) != schema:
                 theirs = _schema(dst)
@@ -612,6 +615,7 @@ def build_cookies(
                 )
         else:
             shutil.copy2(source_snapshot, out)
+            private_file(out)
             dst = sqlite3.connect(out)
             dst.execute("delete from cookies")
         try:
@@ -812,7 +816,7 @@ def import_profile(
             # Importing the storage without the cookies would be half a login.
             raise ImportError_(_KEYRING_HINTS.get(keyring, _KEYRING_HINTS["error"]))
 
-    config.data_dir.mkdir(parents=True, exist_ok=True)
+    private_dir(config.data_dir, close_existing=True)
     lock = _profile_lock(config)
     if not lock.try_acquire():
         raise ImportError_(
@@ -838,7 +842,9 @@ def _import_locked(
     target = config.profile_dir / TARGET_PROFILE
     _recover(retired, target)  # a swap a killed import left half-way
     shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
+    # Owner-only before anything lands: the staged Cookies are resealed with a public key.
+    staging.mkdir(parents=True, mode=0o700)
+    private_dir(staging)
     components: dict[str, str] = {}
     # Before reading: a source written to during the copy then reads as changed next time.
     stamp = source_stamp(source)
@@ -937,7 +943,8 @@ def _swap_in(staging: Path, target: Path, retired: Path, cookies_rel: str = "Coo
     target.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(target.parent, 0o700)
-    retired.mkdir()
+    retired.mkdir(mode=0o700)
+    private_dir(retired)
     moved: list[str] = []  # names now in ``retired``
     placed: list[str] = []  # names now in ``target`` from ``staging``
     try:
@@ -997,7 +1004,7 @@ def _remove(path: Path) -> None:
 
 def _write_atomic(path: Path, text: str) -> None:
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    write_private(tmp, text)
     os.replace(tmp, path)
 
 

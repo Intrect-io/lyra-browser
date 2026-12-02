@@ -43,6 +43,7 @@ from ..devtools import (
 )
 from ..origin import loggable_url, parse_origin
 from ..permission import Capability
+from ..private import private_dir, write_private
 from .forms import _main_world
 from .scope import page_origin, released, require
 
@@ -657,10 +658,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             }
         }
         directory = _har_dir(ctx)
-        directory.mkdir(parents=True, exist_ok=True)
+        private_dir(directory)
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         path = directory / f"lyra-{stamp}.har"
-        path.write_text(json.dumps(har, ensure_ascii=False, default=str), encoding="utf-8")
+        write_private(path, json.dumps(har, ensure_ascii=False, default=str))
         ctx.audit.record(
             "export_har",
             {"entries": len(entries), "include_bodies": include_bodies},
@@ -701,6 +702,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             reason=reason or "run a console expression",
             confirm=confirm,
             subject=expression,
+            shown=f"Expression:\n{expression}",
         )
         if denied:
             ctx.audit.record(
