@@ -118,8 +118,22 @@ async def run_mode(base: str, *, headless: bool) -> None:
 
         gated = await tools["upload_file"](selector="#pick", paths=[str(upload)])
         expect(gated.get("status") == "needs_approval", "upload asks first", gated)
-        missing = await tools["upload_file"](selector="#pick", paths=[str(data_dir / "nope")])
-        expect(missing.get("status") == "error", "missing path reported", missing)
+        # Whether a path exists is answered only once the person has been asked about it
+        # (audit A09): unapproved, a missing path looks like any other upload.
+        unasked = await tools["upload_file"](selector="#pick", paths=[str(data_dir / "nope")])
+        expect(
+            unasked.get("status") == "needs_approval",
+            "a missing path is not revealed before the prompt",
+            unasked,
+        )
+        missing = await tools["upload_file"](
+            selector="#pick", paths=[str(data_dir / "nope")], confirm=True
+        )
+        expect(
+            missing.get("status") == "error" and missing.get("missing"),
+            "after the prompt, a missing path is reported and nothing attached",
+            missing,
+        )
         done = await tools["upload_file"](
             selector="#pick", paths=[str(upload)], reason="forms E2E", confirm=True
         )
