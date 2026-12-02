@@ -237,7 +237,15 @@ class FakeBrowserContext:
 
     def __init__(self) -> None:
         self.cdp_calls: list[tuple[str, dict]] = []
-        self.cdp_answers: dict[str, Any] = {}
+        # evaluate_readonly asks its barrier whether a result holds a secret: by default it
+        # does not (a test about a leak answers True).
+        self.cdp_answers: dict[str, Any] = {
+            "Runtime.callFunctionOn": lambda params: (
+                {"result": {"type": "boolean", "value": False}}
+                if "leaks" in params.get("functionDeclaration", "")
+                else {}
+            )
+        }
         self.granted: list[list[str]] = []
         self.cookie_jar: list[dict] = [
             {

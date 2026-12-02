@@ -53,22 +53,38 @@ _STORAGE_NAMES = re.compile(
     r"\b(cookie|cookieStore|localStorage|sessionStorage|indexedDB|caches)\b"
 )
 
-# Installed around each evaluation, then undone. The getters of everything ``storage``
-# guards (cookies, web storage, the async stores) and a password field's ``value`` are
-# wrapped so that reading them calls ``trap``, which writes state. Chrome's
-# throwOnSideEffect refuses any write, so the read is refused at the engine, however the
-# expression names it: computed names, escapes, a getter borrowed from a child frame's
-# realm (every same-origin frame is wrapped too) or a call stack of any depth. Page code
-# reading them meanwhile is unaffected: outside debug-evaluate a write is just a write.
-# Measured 2026-12-02 against Chrome stable: every such spelling refused, a page global
-# and a text field's value still read.
+# Installed around each evaluation, then undone. Two layers, because a page's own code
+# can hold a getter the first one never sees:
+#
+# 1. Every getter of what ``storage`` guards (cookies, web storage, the async stores) and
+#    of a password field's ``value`` is wrapped so that reading it calls ``trap``, which
+#    writes state, and Chrome's throwOnSideEffect refuses the read whatever the
+#    expression's spelling. Wrapped wherever it is defined: on the prototypes and on any
+#    own accessor in front of them (a consent manager's shim on ``document``, React's
+#    value tracker on each input), in the page, every same-origin frame, and the
+#    same-origin windows it can reach (opener, parent, top).
+# 2. The values themselves, read before anything is wrapped: the result is refused when
+#    it contains one as it is. That holds for a getter a site captured and exposes in a
+#    function of its own, which no wrapping reaches.
+#
+# Page code reading them meanwhile is unaffected: outside debug-evaluate a write is just
+# a write. Measured 2026-12-02 against Chrome stable (verify_task_tools_e2e.py).
 _BARRIER_JS = r"""(() => {
   const undo = [];
+  const secrets = new Set();
   let reads = 0;
   const trap = function () { reads++; };
+  // A typed password is held whole. A stored value only when it could be a secret: an
+  // ``en-US`` or a ``dark`` would refuse every result that happened to say it.
+  const keep = (v, typed) => {
+    if (typeof v !== 'string') return;
+    if (typed ? v.length >= 4 : v.length >= 8 && !/^([A-Za-z]+|\d{1,9})$/.test(v)) {
+      secrets.add(v);
+    }
+  };
   const guard = (holder, name, when) => {
     const d = Object.getOwnPropertyDescriptor(holder, name);
-    if (!d || !d.get) return;
+    if (!d || !d.get || !d.configurable) return;
     const get = d.get;
     const wrapped = when
       ? {[name]: function () { if (when(this)) trap(); return get.call(this); }}[name]
@@ -76,24 +92,46 @@ _BARRIER_JS = r"""(() => {
     Object.defineProperty(holder, name, {...d, get: wrapped});
     undo.push(() => Object.defineProperty(holder, name, d));
   };
-  const owner = (obj, name) => {
+  // Every holder of ``name`` on the chain, not only the first: a shim in front of the
+  // native getter must not leave the native one bare.
+  const guardChain = (obj, name, when) => {
     for (let o = obj; o; o = Object.getPrototypeOf(o)) {
-      if (Object.getOwnPropertyDescriptor(o, name)) return o;
+      if (Object.getOwnPropertyDescriptor(o, name)) guard(o, name, when);
     }
-    return null;
   };
   const isPassword = (el) => !!el && el.type === 'password';
+  const seen = new Set();
   const realm = (w) => {
+    if (!w || seen.has(w)) return;
+    seen.add(w);
     let doc;
     try { doc = w.document; doc.nodeType; } catch (e) { return; }  // cross-origin
-    const cookie = owner(doc, 'cookie');
-    if (cookie) guard(cookie, 'cookie');
+    try {
+      for (const part of String(doc.cookie).split(';')) {
+        const at = part.indexOf('=');
+        keep(part.slice(at + 1).trim());
+      }
+    } catch (e) {}
+    for (const n of ['localStorage', 'sessionStorage']) {
+      try {
+        const store = w[n];
+        for (let i = 0; i < store.length; i++) keep(store.getItem(store.key(i)));
+      } catch (e) {}
+    }
+    for (const el of doc.querySelectorAll('input')) {
+      if (!isPassword(el)) continue;
+      keep(el.value, true);
+      guardChain(el, 'value', isPassword);  // an own tracker accessor, then the prototypes
+    }
+    guardChain(doc, 'cookie');
     for (const n of ['localStorage', 'sessionStorage', 'indexedDB', 'caches', 'cookieStore']) {
-      const h = owner(w, n);
-      if (h) guard(h, n);
+      guardChain(w, n);
     }
     if (w.HTMLInputElement) guard(w.HTMLInputElement.prototype, 'value', isPassword);
     for (let i = 0; i < w.length; i++) realm(w[i]);
+    for (const other of ['opener', 'parent', 'top']) {
+      try { realm(w[other]); } catch (e) {}
+    }
   };
   try {
     realm(window);
@@ -101,7 +139,13 @@ _BARRIER_JS = r"""(() => {
     while (undo.length) undo.pop()();
     throw e;
   }
-  return {restore() { while (undo.length) undo.pop()(); }};
+  return {
+    restore() { while (undo.length) undo.pop()(); },
+    leaks(text) {
+      for (const s of secrets) if (text.includes(s)) return true;
+      return false;
+    },
+  };
 })()"""
 
 
@@ -144,7 +188,7 @@ async def _barred_evaluate(page: Any, expression: str) -> dict:
         holder = (installed.get("result") or {}).get("objectId") or ""
         if not holder:
             raise _BarrierFailed("no handle to undo it with")
-        return await session.send(
+        reply = await session.send(
             "Runtime.evaluate",
             {
                 "expression": expression,
@@ -153,6 +197,15 @@ async def _barred_evaluate(page: Any, expression: str) -> dict:
                 "timeout": _EVAL_TIMEOUT_MS,
             },
         )
+        if not reply.get("exceptionDetails"):
+            value = (reply.get("result") or {}).get("value")
+            try:
+                text = json.dumps(value, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                text = str(value)
+            if await _leaks(session, holder, text):
+                return {"leaked": True}
+        return reply
     finally:
         if holder:
             with contextlib.suppress(Exception):
@@ -164,6 +217,28 @@ async def _barred_evaluate(page: Any, expression: str) -> dict:
                 await session.send("Runtime.releaseObject", {"objectId": holder})
         with contextlib.suppress(Exception):
             await session.detach()
+
+
+async def _leaks(session: Any, holder: str, text: str) -> bool:
+    """Whether ``text`` holds a cookie, storage or password value the barrier read first.
+
+    Any failure counts as a leak: an answer we could not check is not handed over.
+    """
+    try:
+        reply = await session.send(
+            "Runtime.callFunctionOn",
+            {
+                "objectId": holder,
+                "functionDeclaration": "function (t) { return this.leaks(t); }",
+                "arguments": [{"value": text}],
+                "returnByValue": True,
+            },
+        )
+    except Exception:  # noqa: BLE001
+        return True
+    if reply.get("exceptionDetails"):
+        return True
+    return (reply.get("result") or {}).get("value") is not False
 
 
 def _emulation_commands(state: dict[str, Any]) -> list[tuple[str, dict]]:
@@ -342,6 +417,18 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             }
         except Exception as exc:  # noqa: BLE001 - the tab went away, the session failed
             return {"status": "error", "error": f"{type(exc).__name__}: {exc}"[:300]}
+        if reply.get("leaked"):
+            ctx.audit.record(
+                "evaluate_readonly",
+                {"expression": expression},
+                status="refused_storage",
+                origin=origin,
+            )
+            return {
+                "status": "refused_storage",
+                "hint": "The result held a cookie, storage or password value. Read cookies "
+                "and web storage with the storage tool, which asks first.",
+            }
         details = reply.get("exceptionDetails")
         if details:
             text = str(

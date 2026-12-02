@@ -545,8 +545,14 @@ What a task needs beyond reading and clicking (`src/lyra_browser/tools/tasks.py`
   that is why it needs no approval, unlike `evaluate`. Cookies, web storage and a
   password field's value are refused too, however the expression spells them: for the
   span of the call their getters (in the page and in every same-origin frame) are
-  wrapped so that reading one counts as a side effect, and Chrome refuses it
-  (`refused_side_effect`); the page is put back afterwards. An expression that names
+  wrapped (wherever they are defined: on the prototypes and on any own accessor a site
+  put in front, such as React's value tracker or a consent manager's cookie shim, and in
+  the same-origin windows the page can reach) so that reading one counts as a side
+  effect, and Chrome refuses it (`refused_side_effect`); the page is put back afterwards.
+  The values themselves are read first, and a result that contains one as it is is
+  refused (`refused_storage`): that covers a getter a site captured in a function of its
+  own. What is left: such a captured getter whose result the expression transforms
+  (reversed, encoded) before returning it. An expression that names
   them outright is answered `refused_storage` before anything runs. `storage` reads
   storage and asks before it reveals values. Measured 2026-12-02 on Chrome stable:
   computed names, `\u` escapes, a getter borrowed from a child frame and a deep call

@@ -29,10 +29,17 @@ def _choice(value: str, allowed: tuple[str, ...], field: str) -> dict | None:
     return {"status": "error", "reason": f"{field} must be one of {list(allowed)}", "given": value}
 
 
-# The origin of the document the element lives in. ``location`` is unforgeable, so a
-# frame's script cannot make its field claim another site's origin; an about:srcdoc or
-# sandboxed frame answers "null", which matches no credential.
-_FIELD_ORIGIN_JS = "el => el.ownerDocument.location.origin"
+# The origin of the frame the element lives in. Evaluated in that frame (where the
+# locator resolved it), and read through names its scripts cannot redefine: ``document``
+# on the window, ``location`` on the document and ``origin`` on the location are all
+# [LegacyUnforgeable] (own, non-configurable), and a global ``let document`` cannot shadow
+# a non-configurable global. ``el.ownerDocument`` would not do: it is an ordinary
+# accessor the frame can redefine. The element must belong to that document, too, which
+# ``contains`` (a plain method, so only a guard against a moved node) is asked; an
+# about:srcdoc or sandboxed frame answers "null", which matches no credential.
+_FIELD_ORIGIN_JS = (
+    "el => (Node.prototype.contains.call(document, el) ? document.location.origin : '')"
+)
 
 
 async def _field_origin(page: Any, selector: str) -> str:

@@ -82,6 +82,28 @@ async def test_a07_a_page_that_refuses_the_barrier_runs_nothing(make_ctx, tools_
     assert not [p for m, p in page.context.cdp_calls if p.get("throwOnSideEffect")]
 
 
+async def test_a07_a_result_holding_a_secret_value_is_refused(make_ctx, tools_of, page):
+    """A getter the page captured itself (a site helper, React's tracker) escapes the
+    wrapping; the values read before evaluating catch what it returns."""
+    _chrome(page, {"result": {"type": "string", "value": "token=LS-SECRET-2"}})
+    page.context.cdp_answers["Runtime.callFunctionOn"] = lambda params: (
+        {"result": {"type": "boolean", "value": True}}
+        if "leaks" in params.get("functionDeclaration", "")
+        else {}
+    )
+    ev = (await tools_of(make_ctx()))["evaluate_readonly"]
+
+    result = await ev(expression="window.siteHelpers.readToken()")
+
+    assert result["status"] == "refused_storage" and "SECRET" not in json.dumps(result)
+
+
+async def test_a07_the_barrier_wraps_every_holder_and_reachable_window():
+    assert "guardChain(el, 'value', isPassword)" in _BARRIER_JS, "React's own accessor"
+    assert "guardChain(doc, 'cookie')" in _BARRIER_JS, "a shim in front of the native getter"
+    assert "'opener', 'parent', 'top'" in _BARRIER_JS, "same-origin windows it can reach"
+
+
 async def test_a07_a_refused_read_says_where_storage_is_read(make_ctx, tools_of, page):
     _chrome(
         page,
@@ -128,6 +150,13 @@ async def test_a08_read_draft_never_returns_a_password(make_ctx, tools_of, page)
 
     assert "hunter2" not in json.dumps(result)
     assert result["fields"][0]["filled"] is True
+
+
+def test_a13_the_frame_origin_is_read_through_unforgeable_names():
+    """``el.ownerDocument`` is an accessor a frame's script can redefine; ``document`` and
+    ``document.location.origin`` are not (audit review of A13)."""
+    js = getattr(uat_tools, "_FIELD_ORIGIN_JS", "")
+    assert "document.location.origin" in js and "ownerDocument" not in js
 
 
 def test_a08_the_page_scripts_leave_a_password_value_in_the_page():

@@ -73,7 +73,18 @@ READ = """<!doctype html><title>read me</title><ul><li>a</li><li>b</li><li>c</li
 <iframe id=child srcdoc="<p>child</p>"></iframe>
 <script>window.appState = {plan: 'Studio', price: 29};
 document.cookie = 'sess=COOKIE-SECRET-1'; localStorage.setItem('token', 'LS-SECRET-2');
-sessionStorage.setItem('s', 'SS-SECRET-3');</script>
+sessionStorage.setItem('s', 'SS-SECRET-3');
+// What real sites do (audit review): React's value tracker, a consent manager's cookie
+// shim, and a helper that captured the native getter and exposes it.
+const pw = document.getElementById('pw');
+const nativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+Object.defineProperty(pw, 'value', {configurable: true,
+  get() { return nativeValue.get.call(this); }, set(v) { nativeValue.set.call(this, v); }});
+const nativeCookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+Object.defineProperty(document, 'cookie', {configurable: true,
+  get() { return nativeCookie.get.call(document); },
+  set(v) { nativeCookie.set.call(document, v); }});
+window.siteHelpers = {readToken: nativeCookie.get.bind(document)};</script>
 <a id=csv href="/files/prices.csv">prices</a>"""
 
 # Ways to name cookies, web storage and a password that no word list catches (the
@@ -90,6 +101,10 @@ SECRET_READS = (
     "Object.getOwnPropertyDescriptor(frames[0].HTMLInputElement.prototype, 'value')"
     ".get.call(document.querySelector('#pw'))",
     "(f => f(f, 15))((f, n) => n ? f(f, n - 1) : document['coo' + 'kie'])",
+    "Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Object.getPrototypeOf(document)),"
+    " 'coo' + 'kie').get.call(document)",
+    "window.siteHelpers.readToken()",
+    "frames[0].parent.document['coo' + 'kie']",
 )
 
 GEO = """<!doctype html><title>geo</title><p id=out>waiting</p>
