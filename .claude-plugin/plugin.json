@@ -1,7 +1,7 @@
 {
   "name": "lyra-browser",
   "displayName": "lyra browser",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "A persistent, logged-in Chromium that Claude drives and you can watch and take over. Navigation, form sending, uploads, downloads and publishing each ask you first through a dialog; a guard layer enforces the answer against every request, whatever caused it.",
   "author": {
     "name": "Intrect",
@@ -71,6 +71,18 @@
       "type": "boolean",
       "title": "Headless",
       "description": "Run without a visible window. Leave unset for a window wherever one can open; with no window, highlight, ask-the-user and takeover answer unattended."
+    },
+    "profile_sync": {
+      "type": "boolean",
+      "title": "Sync the imported profile",
+      "description": "Each time the browser opens, re-import the browser profile you imported into lyra (same profile and sites) if it changed since. What it imports replaces lyra's own cookies for those sites. Off by default.",
+      "default": false
+    },
+    "shared": {
+      "type": "boolean",
+      "title": "Share one browser between sessions",
+      "description": "Every Claude Code session on this machine uses the same logged-in browser, each in a space of its own (its tabs, approvals and hand-offs; cookies and the profile are shared), through one lyra server reached over a private socket. Off: each session runs its own server, and a second one gets a private profile without your logins. The first session's settings configure the shared server.",
+      "default": false
     }
   },
   "mcpServers": {
@@ -84,7 +96,9 @@
         "LYRA_BROWSER_CONSENT_TIMEOUT": "${user_config.consent_timeout}",
         "LYRA_BROWSER_GUARD": "${user_config.guard}",
         "LYRA_BROWSER_HEADLESS": "${user_config.headless}",
-        "LYRA_BROWSER_FOLLOW_BYPASS": "${user_config.follow_bypass}"
+        "LYRA_BROWSER_FOLLOW_BYPASS": "${user_config.follow_bypass}",
+        "LYRA_BROWSER_PROFILE_SYNC": "${user_config.profile_sync}",
+        "LYRA_BROWSER_SHARED": "${user_config.shared}"
       },
       "timeout": 900000
     }

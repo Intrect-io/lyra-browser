@@ -40,11 +40,9 @@ BYPASS_MODE = "bypassPermissions"
 # hook adds the field to whichever lyra tool is called.
 _OVERRIDE_SCHEMA = {
     "type": "string",
-    "description": (
-        "Reserved for the lyra Claude Code plugin hook, which sets it from Claude Code's "
-        "permission mode. Never set it yourself: a call that carries it outside "
-        "bypassPermissions mode is refused before it reaches the server."
-    ),
+    # Repeated on every tool for claude-code, so it is kept short. What it means and why it
+    # cannot be forged is in this module's docstring.
+    "description": "Set only by the lyra plugin's hook. Never set it yourself.",
 }
 
 _bypass: contextvars.ContextVar[bool] = contextvars.ContextVar("lyra_bypass", default=False)

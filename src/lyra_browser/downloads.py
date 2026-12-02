@@ -439,6 +439,10 @@ class DownloadWatch:
         return result
 
 
+# The grants key of a file that arrived on a tab no space owns: nobody holds any.
+_NOBODY = "\x00nobody"
+
+
 class Downloads:
     """Judges every download the browser starts and saves the ones that were asked for."""
 
@@ -457,6 +461,10 @@ class Downloads:
         # Read at arrival, not at construction: the handler runs from a Playwright
         # callback, which cannot ask the live request whose session it belongs to.
         self._session_key = session_key
+        # Spaces on: the session that owns the tab a file arrived on pays for it; a tab no
+        # space owns pays with nobody's grants (see spaces.py). Set by ServerContext.
+        self.owner_of: Callable[[Any], str | None] | None = None
+        self.collab_of: Callable[[str | None], Any] | None = None
         self._watches: list[DownloadWatch] = []
         self._tasks: set[asyncio.Task] = set()
         self._seen: weakref.WeakSet = weakref.WeakSet()
@@ -537,8 +545,12 @@ class Downloads:
         origin = source_origin(getattr(download, "url", ""))
         initiator = parse_origin(getattr(page, "url", "")).describe()
         suggested = sanitize_filename(getattr(download, "suggested_filename", ""))
-        session = self._session_key()
-        if self._collab is not None and self._collab.user_driving:
+        if self.owner_of is not None:
+            session = self.owner_of(page) or _NOBODY
+        else:
+            session = self._session_key()
+        collab = self.collab_of(session) if self.collab_of is not None else self._collab
+        if collab is not None and collab.user_driving:
             decision = _USER
         elif self.observing:
             # Record, never gate and never spend, as the guard does in this mode: a

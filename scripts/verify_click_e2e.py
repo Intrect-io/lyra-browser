@@ -10,7 +10,8 @@ timeout or in a bare exception:
 - hidden / disabled controls, and the prompt they must not raise;
 - duplicate-text controls, and what ``click`` reports about the one it took;
 - a control under an overlay, which must answer within ``timeout_ms`` + 2s;
-- a click that lands and starts a slow navigation (the hint that stops a retry);
+- a click that lands and starts a slow navigation (the hint that stops a retry, the
+  stopped load and the way to reach it);
 - a field that cannot be typed into;
 - refs from ``read_page(mode="tree")`` passed as selectors, live and stale;
 - the page closing while a call waits on it.
@@ -94,7 +95,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(COVERED)
         elif path == "/slow":
             time.sleep(SLOW_SECONDS)
-            self._send("<title>slow</title><h1>Slow</h1>")
+            try:
+                self._send("<title>slow</title><h1>Slow</h1>")
+            except OSError:
+                pass  # the click's stopped load closed this connection
         else:
             self.send_error(404)
 
@@ -276,9 +280,24 @@ async def run_mode(base: str, *, headless: bool) -> None:
         expect(late.get("status") == "timeout", "a click held up by a slow load times out", late)
         expect("Do not click again" in late.get("hint", ""), "and says the click landed", late)
         expect(took < 2.8, f"in {took:.1f}s, well before the 30s default")
+        # The load it started is stopped, so the tab stays readable (a pending main-frame
+        # navigation blocks the page's own context); the reply names where it was going.
+        expect(
+            str(late.get("pending_url", "")).endswith("/slow") and late.get("stopped") is True,
+            "it names the navigation the click started, and that load was stopped",
+            late,
+        )
         page = await ctx.session.page()
-        await page.wait_for_url("**/slow", timeout=int((SLOW_SECONDS + 3) * 1000))
-        expect(await page.title() == "slow", "and it really had: the page went on to load")
+        await asyncio.sleep(SLOW_SECONDS + 0.5)
+        expect(page.url == base, "the slow page did not take the tab after all", page.url)
+        reached = await tools["navigate"](
+            url=late["pending_url"], timeout_ms=int((SLOW_SECONDS + 3) * 1000)
+        )
+        expect(
+            reached.get("status") == "ok" and reached.get("title") == "slow",
+            "navigating there with a larger timeout_ms reaches it",
+            reached,
+        )
 
         # -- the page closing while a call waits on it ------------------------------
         # A second page is adopted as the current one exactly as a real popup is

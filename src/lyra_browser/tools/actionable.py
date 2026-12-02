@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 from ..context import ServerContext
 from ..origin import Origin
+from .pending import PendingNavigation
 from .scope import released
 
 # A page that builds its editor or its picker from script attaches them after
@@ -434,6 +435,9 @@ async def guard_action(
     failure propagates untouched.
     """
     guarded = Guarded()
+    # A click that started a navigation the server never answers times out with the tab
+    # unreadable until that navigation ends: the watch lets the timeout stop it.
+    watch = PendingNavigation(page).start()
     async with released(ctx, bought):
         try:
             yield guarded
@@ -450,4 +454,8 @@ async def guard_action(
             )
             if failure is None:
                 raise
+            if failure["status"] == "timeout":
+                await watch.stop_into(ctx, failure, tool=tool, timeout_ms=timeout_ms)
             guarded.result = failure
+        finally:
+            watch.stop()

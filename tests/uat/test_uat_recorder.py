@@ -289,3 +289,58 @@ async def test_leaving_the_target_is_refused_even_with_confirm(tmp_path, page):
     trace = rows(run_dir / "trace.jsonl")
     assert [r["status"] for r in trace] == ["needs_approval", "needs_approval", "ok"]
     assert [r["counted"] for r in trace] == [False, False, True]
+
+
+# ---- run_steps: every step is budgeted, guarded and traced on its own -----------------
+
+
+@pytest.mark.asyncio
+async def test_run_steps_spends_the_budget_per_step_and_stops_when_it_is_gone(tmp_path, page):
+    mcp, _ctx, recorder, run_dir = await make(tmp_path, page, budget=2)
+    async with Client(mcp) as client:
+        result = await call(
+            client,
+            "run_steps",
+            steps=[{"tool": "click", "args": {"selector": f"#b{i}"}} for i in range(3)],
+            observe="none",
+        )
+    assert result["status"] == "budget_exhausted"
+    assert result["completed"] == 2 and result["stopped"]["index"] == 2
+    assert recorder.steps_used == 2
+    trace = rows(run_dir / "trace.jsonl")
+    inner = [r for r in trace if r.get("batch")]
+    assert [(r["tool"], r["batch"]["index"], r["counted"]) for r in inner] == [
+        ("click", 0, True),
+        ("click", 1, True),
+        ("click", 2, False),
+    ]
+    outer = [r for r in trace if r["tool"] == "run_steps"]
+    assert len(outer) == 1 and not outer[0]["counted"] and outer[0].get("batch") is None
+    assert {r["batch"]["id"] for r in inner} == {result["batch"]}
+
+
+@pytest.mark.asyncio
+async def test_a_card_number_inside_run_steps_is_refused(tmp_path, page):
+    mcp, _ctx, _recorder, run_dir = await make(tmp_path, page)
+    async with Client(mcp) as client:
+        result = await call(
+            client,
+            "run_steps",
+            steps=[
+                {"tool": "type_text", "args": {"selector": "#name", "value": "Jane"}},
+                {"tool": "type_text", "args": {"selector": "#card", "value": "4242424242424242"}},
+            ],
+        )
+    assert result["status"] == "blocked_by_uat_policy"
+    assert result["stopped"]["index"] == 1
+    assert sum(1 for c in page.calls if c[0] == "fill") == 1, "only the name was typed"
+    trace_text = (run_dir / "trace.jsonl").read_text()
+    assert "4242424242424242" not in trace_text and "Jane" not in trace_text
+
+
+@pytest.mark.asyncio
+async def test_run_steps_is_offered_to_a_persona(tmp_path, page):
+    mcp, _ctx, _recorder, _run_dir = await make(tmp_path, page)
+    async with Client(mcp) as client:
+        names = {tool.name for tool in await client.list_tools()}
+    assert "run_steps" in names

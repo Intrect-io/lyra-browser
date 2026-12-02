@@ -19,8 +19,10 @@ import time
 
 from fastmcp import FastMCP
 
+from .. import evidence
 from ..context import ServerContext, acquire_page
 from ..origin import loggable_url
+from .pending import timed_out
 
 # The ceiling on one wait, whatever the caller asks for. It is ours, not the
 # driver's: a model that asks for an hour must not park a tool call (and the MCP
@@ -102,16 +104,6 @@ def _problem(conditions: dict[str, str], state: str, timeout_ms: int) -> tuple[s
     return kind, None
 
 
-def _timed_out(exc: BaseException) -> bool:
-    """Whether the driver gave up waiting.
-
-    By class name rather than ``isinstance``: playwright and its patchright fork
-    each define a ``TimeoutError`` of their own, and importing either here would
-    pin the driver before the session has chosen one.
-    """
-    return any(cls.__name__ == "TimeoutError" for cls in type(exc).__mro__)
-
-
 def _first_line(exc: BaseException) -> str:
     """The driver's own explanation without its call log."""
     lines = str(exc).strip().splitlines()
@@ -156,6 +148,24 @@ async def _wait(page, kind: str, value: str, state: str, timeout_ms: int) -> Non
 
 
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
+    async def _visual_stable(conditions: dict, timeout_ms: int) -> dict:
+        if any(conditions.values()):
+            return {
+                "status": "error",
+                "reason": "visual_stable waits on its own: give no other condition.",
+            }
+        if timeout_ms <= 0:
+            return {"status": "error", "reason": "timeout_ms must be positive."}
+        page, err = await acquire_page(ctx, claim=False)
+        if err:
+            return err
+        waited = await evidence.wait_stable(page, timeout_s=min(timeout_ms, 30000) / 1000)
+        ctx.audit.record("wait_for", {"visual_stable": True, "timeout_ms": timeout_ms})
+        if waited.get("stable") is None:
+            return {"status": "error", "reason": "This page cannot be compared frame to frame."}
+        status = "ok" if waited["stable"] else "timeout"
+        return {"status": status, **waited}
+
     @mcp.tool
     async def wait_for(
         text: str = "",
@@ -164,33 +174,20 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         load_state: str = "",
         state: str = "visible",
         timeout_ms: int = 10000,
+        visual_stable: bool = False,
     ) -> dict:
-        """Wait until the page is ready, instead of sleeping or clicking to pass time.
+        """Wait for exactly one condition instead of sleeping: `text` in the visible text (with
+        `state="hidden"`: gone), `selector` reaching `state` (`visible` default, `hidden`,
+        `attached`, `detached`), `url` matching a glob (`**/checkout**`), `load_state`, or
+        `visual_stable=true` (the screen stops changing).
 
-        Give exactly one condition:
-
-        - ``text``: the phrase is in the page's visible text — what ``read_page``
-          returns. Whitespace does not matter, case does. ``state="hidden"``
-          waits for it to be gone instead (a "Loading..." message).
-        - ``selector``: an element matching it (CSS or Playwright ``text=``)
-          reaches ``state``: ``visible`` (default), ``hidden``, ``attached`` or
-          ``detached``.
-        - ``url``: the tab's URL matches. A glob over the whole URL, so use
-          ``**/checkout**`` or ``https://site.example/cart*``, not ``checkout``.
-        - ``load_state``: ``load``, ``domcontentloaded`` or ``networkidle``.
-
-        Waits up to ``timeout_ms`` (default 10000, never more than 30000) and
-        returns ``{"status": "ok", "waited_ms"}``. Running out of time is an
-        answer, not a failure: ``{"status": "timeout", "waited_ms", "last_seen"}``,
-        where ``last_seen`` is a short excerpt of the page text (the URL for a
-        ``url`` wait) so you can see why. Bad arguments return ``error``.
-
-        Use it after ``navigate`` or an action when the page draws content late: a
-        page that renders 300ms after load looks empty to ``read_page`` until this
-        returns. It only reads, so it needs no approval and works while the user
-        has taken over.
+        `timeout_ms` default 10000, max 30000. Running out of time is an answer:
+        `status="timeout"` with `last_seen`. It only reads: no approval, and it works during a
+        takeover.
         """
         conditions = {"text": text, "selector": selector, "url": url, "load_state": load_state}
+        if visual_stable:
+            return await _visual_stable(conditions, timeout_ms)
         kind, invalid = _problem(conditions, state, timeout_ms)
         if invalid is not None:
             return invalid
@@ -209,7 +206,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         try:
             await _wait(page, kind, value, state, limit)
         except Exception as exc:  # noqa: BLE001 — the driver's verdict, reported not raised
-            if _timed_out(exc):
+            if timed_out(exc):
                 waited_ms = round((time.monotonic() - started) * 1000)
                 ctx.audit.record("wait_for", logged, status="timeout")
                 return {

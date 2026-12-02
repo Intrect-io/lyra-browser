@@ -627,7 +627,7 @@ async def test_a_refusal_that_was_not_a_redirect_does_not_turn_a_finished_load_i
     ctx = make_ctx()
     tools = await tools_of(ctx)
 
-    async def finishes(url, wait_until=None):
+    async def finishes(url, wait_until=None, timeout=None):
         ctx.guard.refusals += (
             1  # a popup the page opened, say: refused, and nothing to do with this load
         )
