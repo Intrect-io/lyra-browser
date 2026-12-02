@@ -208,6 +208,9 @@ class PausedRequest:
         self, event: dict, frames: dict[str, PausedFrame], redirect_from: str = ""
     ) -> None:
         self.target_id = ""
+        # The opener's document URL, for a popup whose own main frame has no origin yet
+        # (``enforcement.frame_origin``): set by the guard, empty when there is none.
+        self.opener_url = ""
         req = event["request"]
         self.url: str = req["url"]
         self.method: str = req["method"]
@@ -241,6 +244,7 @@ class FrameCache:
 
     def __init__(self, *, root_is_subframe: bool = False) -> None:
         self.frames: dict[str, PausedFrame] = {}
+        self.root_id = ""
         # The root frame of an iframe target (an out-of-process iframe) is a subframe
         # whose parent lives in another session.
         self._root_is_subframe = root_is_subframe
@@ -256,8 +260,15 @@ class FrameCache:
                 parent = self.frames[parent_id] = PausedFrame("", None)
         elif self._root_is_subframe:
             parent = PausedFrame("", None)
+        else:
+            self.root_id = frame_id
         node = self.frames[frame_id] = PausedFrame("", parent)
         return node
+
+    def main_url(self) -> str:
+        """The URL of the target's main frame, or "" when it is not known (yet)."""
+        node = self.frames.get(self.root_id)
+        return node.url if node is not None else ""
 
     def load(self, tree: dict) -> None:
         frame = tree["frame"]
@@ -289,12 +300,14 @@ class FrameCache:
 class _Target:
     """One guarded page or iframe target and its flat session."""
 
-    __slots__ = ("frames", "kind", "session", "target_id")
+    __slots__ = ("frames", "kind", "opener", "session", "target_id")
 
-    def __init__(self, session: str, kind: str, target_id: str) -> None:
+    def __init__(self, session: str, kind: str, target_id: str, opener: str = "") -> None:
         self.session = session
         self.kind = kind
         self.target_id = target_id
+        self.opener = opener
+        """The target id of the page that opened this one (a popup), or ""."""
         self.frames = FrameCache(root_is_subframe=kind == "iframe")
 
 
@@ -661,6 +674,7 @@ class CdpGuard:
             )
             # Which tab (or iframe) asked: spaces judge a request by its owner.
             view.target_id = target.target_id
+            view.opener_url = self._opener_url(target)
             allow = self._judge.decide(view)
         except Exception as exc:  # noqa: BLE001 — a broken guard must not open the gate
             allow = self._judge.verdict_on_error(exc)
@@ -679,6 +693,21 @@ class CdpGuard:
                 "Fetch.failRequest",
                 {"requestId": request_id, "errorReason": CDP_REFUSAL_REASON},
             )
+
+    def _opener_url(self, target: _Target) -> str:
+        """The document URL of the page that opened ``target``, or "" when there is none.
+
+        A popup's main frame stands on ``about:blank`` until its first navigation commits,
+        and Chrome gives that blank document its opener's origin. Read here so the guard
+        judges the popup's navigation as its opener's, which it is, rather than as a blank
+        tab's: every blank tab reads the same, and the agent's own first tab is one.
+        """
+        if not target.opener:
+            return ""
+        for other in self._targets.values():
+            if other.target_id == target.opener:
+                return other.frames.main_url()
+        return ""
 
     def _vouch(self, params: dict) -> None:
         # Never raises: it runs on the allow path, which a malformed event can reach in
@@ -737,7 +766,8 @@ class CdpGuard:
                 self._fire(session, "Runtime.runIfWaitingForDebugger", {})
             self._fire("", "Target.detachFromTarget", {"sessionId": session})
             return
-        target = _Target(session, kind, info.get("targetId", ""))
+        opener = info.get("openerId", "") if kind == "page" else ""
+        target = _Target(session, kind, info.get("targetId", ""), opener or "")
         # Registered here, not in the task: events for the session may follow before the
         # task first runs.
         self._targets[session] = target

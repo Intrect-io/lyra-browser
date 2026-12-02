@@ -210,8 +210,9 @@ class Probe:
         self.fold_s: list[float] = []
         judge = ctx.guard._judge
 
-        def judged(intent):
-            allowed = judge(intent)
+        def judged(intent, *args, **kwargs):
+            # ``_judge`` takes the space key too (spaces): pass whatever the guard passes.
+            allowed = judge(intent, *args, **kwargs)
             self.verdicts.append((time.monotonic(), allowed))
             return allowed
 

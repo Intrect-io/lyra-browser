@@ -550,7 +550,15 @@ class Downloads:
         else:
             session = self._session_key()
         collab = self.collab_of(session) if self.collab_of is not None else self._collab
-        if collab is not None and collab.user_driving:
+        raw = getattr(download, "url", "") or ""
+        # A blob: URL carries the page that made it, which is the site that sent it.
+        raw = raw[5:] if raw.lower().startswith("blob:") else raw
+        denied = self._config.origin_denied(parse_origin(raw))
+        if denied is not None and not self.observing:
+            # The deny list before the user's turn, as in the navigation guard: a file
+            # from a denied site is not kept, whoever's turn it arrived in.
+            decision = _BLOCKED
+        elif collab is not None and collab.user_driving:
             decision = _USER
         elif self.observing:
             # Record, never gate and never spend, as the guard does in this mode: a

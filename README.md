@@ -145,9 +145,14 @@ Each of these assumes somebody is looking at the window. Headless, each answers
   takes the window back, so do not act until the step is done.
 - `request_takeover(reason)` hands the window over. Every acting tool answers
   `takeover_active` until the person hands it back.
-- `resume_after_takeover` takes the window back through the consent channel, like any
-  other approval. On a client without elicitation it is recorded as the model's own
-  assertion (`consent_channel=legacy`).
+- `resume_after_takeover` takes the window back once the person says so. It is asked of
+  them through the consent channel, and nothing else answers for them: not the agent's
+  live approval on the site, a trusted list, bypass mode or the `autonomous` channel.
+  When nobody can be asked it answers `needs_approval` and the window stays theirs. On a
+  client without elicitation at all (channel `legacy`, or `auto` falling back) the person
+  hands back in chat, and the release is recorded as the model's own assertion
+  (`consent_channel=legacy`). Under `elicit` or `autonomous` on such a client nobody
+  could hand it back, so `request_takeover` answers `unattended` instead of handing over.
 - `highlight_element(selector)` outlines what the agent means.
 
 ## Reading and acting on a page
@@ -1090,7 +1095,14 @@ Chrome also ends as `ERR_ABORTED`; Playwright 1.64 reads a 204 document as a fin
 navigation and then waits on it until every later action times out — measured
 2026-11-01, playwright 1.64.1 vs 1.63.0, Chrome 154.)
 URLs with no host — `file:`, `data:`, `javascript:` — are never "the same site"
-and are asked every time. Where the guard stands — Playwright's route, or a second
+and are asked every time. A page with no host of its own (a new tab, an `about:blank`
+popup) cannot be told from another one either, so leaving one for a site buys that one
+navigation (with the redirects it follows, such as a sign-in that comes back) for as
+long as the call runs, not a lease: another blank tab is asked again (unless the site
+is on a trusted list), and a popup some page opened on `about:blank` cannot ride the
+approval to the same site afterwards. On the `cdp` backend a popup's blank page is judged
+as its opener's, as Chrome itself treats it: a site's own `target=_blank` link is moving
+around that site, and a popup opened by another site is that site leaving for this one. Where the guard stands — Playwright's route, or a second
 DevTools connection that also sees redirect hops — is a choice, see
 [Guard backends](#guard-backends).
 
@@ -1170,12 +1182,14 @@ flipped after the check) are all stopped, while the declared submit goes through
 - An approved page choosing where to send its form. Judging a submission on its
   sender is what makes payments and SSO work, and it is also an exfiltration
   channel: the audit records it (under the key `cross_origin_send`, which is only a
-  label on the audit row, not a capability), it does not stop it.
+  label on the audit row, not a capability), it does not stop it, unless the destination
+  is on `LYRA_BROWSER_DENIED_ORIGINS`, which the guard refuses whoever sends there.
 - A single-use scope is handed back about two seconds after the action that
   bought it, not instantly, because a click's navigation can leave just after
   the call returns. A page that submits inside that window rides an approval
   meant for the click. Two seconds rather than the ten minutes it used to be
-  (`LYRA_BROWSER_RELEASE_GRACE`).
+  (`LYRA_BROWSER_RELEASE_GRACE`). A call cancelled while it is still asking (the client
+  went away mid-prompt) hands back at once what it had already bought.
 - The approval for a `file:` URL names that URL and covers only it, once — every
   `file:` URL is otherwise the same origin, which would make one yes a yes to the
   whole disk.
@@ -1291,7 +1305,10 @@ Enforcement steps aside too. Grants record what the *agent* was allowed to do;
 holding a person to them would refuse them their own browser, and takeover exists
 for the passwords, CAPTCHAs, 2FA and payments the agent must not do alone — every
 one of which is a navigation. Those are recorded as `user_driven`, so the trail
-distinguishes what a person did from what was approved for the agent.
+distinguishes what a person did from what was approved for the agent. The one thing
+that does not step aside is `LYRA_BROWSER_DENIED_ORIGINS`: a denied site is refused on
+the user's turn too (navigations and downloads alike), because the guard cannot tell
+their navigation from a script's on the page they were handed.
 
 **A requested step.** `ask_user_to_do` hands the window over the same way without
 freezing the agent, which keeps reading to see when the step is done. Until the agent's
@@ -1843,7 +1860,7 @@ throwaway keyring.
 | `LYRA_BROWSER_TRUSTED_ORIGINS` | — | Sites pre-approved for `NAVIGATE`/`INTERACT`, comma- or whitespace-separated: `https://host[:port]`, a bare `host` (https only), or `*.example.com` (https subdomains, not the apex). Never covers `SUBMIT`/`UPLOAD`/`PUBLISH`/`DOWNLOAD`. See Trusted origins. |
 | `LYRA_BROWSER_TRUSTED_SEND_ORIGINS` | — | Sites where *sending* is also pre-approved — `SUBMIT` and `UPLOAD` — for acceptance runs against your own product. Same entry forms, **separate list**: a site in `TRUSTED_ORIGINS` is not send-trusted by being there. Never `PUBLISH` or `DOWNLOAD`; each approval stays single-use, and it steps aside during a takeover. Audited as `consent_channel=trusted_send`. |
 | `LYRA_BROWSER_FOLLOW_BYPASS` | on | Claude Code client only: while Claude Code runs in bypassPermissions mode, consent requests are answered without a dialog (`consent_channel=bypass`). The mode arrives from the plugin's PreToolUse hook, never from the model; see docs/CLAUDE_CODE_PLUGIN.md (Bypass mode). |
-| `LYRA_BROWSER_DENIED_ORIGINS` | — | Sites refused whatever else says yes: the trusted lists, a live grant and the `autonomous` channel all step aside. Same entry forms. |
+| `LYRA_BROWSER_DENIED_ORIGINS` | — | Sites refused whatever else says yes: the trusted lists, a live grant, the `autonomous` channel and the user's turn all step aside. Same entry forms, matched on the host: `http://`, another port (unless the entry names one) and a trailing-dot spelling are refused too. The guard applies it to every navigation (a page's own, a form posting there, an iframe's document) and to downloads. |
 | `LYRA_BROWSER_CHALLENGE_MAX_ATTEMPTS` | `3` | How many times the same bot check (vendor at a site) may stop `navigate` before it answers `challenge_abandoned`. |
 | `LYRA_BROWSER_CAPTCHA_SOLVER` | — | `module:function` of a solver an interactive bot check is handed to when nobody is watching. None is shipped; see [Bot checks](#bot-checks-challenge). |
 | `LYRA_BROWSER_CONSENT_TIMEOUT` | `300` | Seconds a prompt waits for an answer before it counts as a denial (`timed out waiting for the user`). The tool call is held that long, so for an unattended Hermes gateway set it lower — e.g. `60`. |

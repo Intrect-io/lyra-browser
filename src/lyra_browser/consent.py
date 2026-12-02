@@ -174,17 +174,27 @@ class ConsentBroker:
         detail: str = "",
         legacy_confirm: bool = False,
         subject: str = "",
+        person_only: bool = False,
     ) -> Decision:
         """Obtain permission for ``capability`` on ``origin``, asking only if needed.
 
         Asking is skipped when a live grant already covers the scope, and when the
         operator has listed the origin as trusted for a scope a lease can hold.
+
+        ``person_only`` is for a question only the person can answer (the release of a
+        takeover): no live grant, trusted list, bypass mode or autonomous channel stands
+        in for them. The agent's own lease on the site is exactly what it would use to
+        let itself back in.
         """
-        # A one-shot scope belongs to the action that bought it and can never
-        # answer a later one. Reading it as "already approved" turned a single
-        # approved submission into an unlimited licence: nothing spends the
-        # grant until the request goes out, so every call in between was waved
-        # through on someone else's yes.
+        if person_only:
+            # Who drives is not a question about the site, so the site lists do not
+            # answer it either way: the person does.
+            # Nothing is minted: the answer clears a lock and sends no request, so a
+            # grant here would only be a lease the agent got for free.
+            decision = await self._ask(
+                action, origin, capability, detail, legacy_confirm, subject, person_only=True
+            )
+            return self._record(action, origin, capability, decision, subject=subject)
         denied_entry = self._config.origin_denied(origin)
         if denied_entry is not None:
             # Before every yes: a grant, a trusted list and the autonomous channel all
@@ -196,7 +206,17 @@ class ConsentBroker:
                 Decision(False, "denied", f"origin is on denied_origins (matched {denied_entry})"),
                 subject=subject,
             )
-        reusable = not self._store.is_one_shot(origin, capability)
+        # Two different questions. ``lease_scope``: could the trusted list's lease hold
+        # this scope at all (the destination and capability alone)? ``reusable``: may a
+        # live grant answer it -- never when the action starts from an opaque page, whose
+        # grants end with the one action that bought them (``Grant.action_scoped``).
+        # A one-shot scope belongs to the action that bought it and can never
+        # answer a later one. Reading it as "already approved" turned a single
+        # approved submission into an unlimited licence: nothing spends the
+        # grant until the request goes out, so every call in between was waved
+        # through on someone else's yes.
+        lease_scope = not self._store.is_one_shot(origin, capability)
+        reusable = lease_scope and not self._store.is_one_shot(origin, capability, initiator)
         if reusable and self._store.check(session, origin, capability, initiator):
             # Check, never consume. Spending is the enforcement layer's job, at
             # the moment the request actually goes out; consuming here too would
@@ -211,7 +231,7 @@ class ConsentBroker:
                 subject=subject,
             )
 
-        trusted = self._trusted_entry(origin, capability, reusable)
+        trusted = self._trusted_entry(origin, capability, lease_scope)
         if trusted is not None:
             # A real grant, not just a yes: the enforcement layer reads only the
             # permission store, and it must find here what an approval would have
@@ -247,6 +267,24 @@ class ConsentBroker:
             # approval covers the request it was given for and nothing after it.
             granted = self._store.grant(session, origin, capability, initiator, subject)
         return self._record(action, origin, capability, decision, granted=granted, subject=subject)
+
+    def person_reachable(self) -> bool:
+        """Whether a ``person_only`` question could be answered at all right now.
+
+        ``off`` and ``legacy`` answer without asking, and ``auto`` falls back to the
+        model's word on a client that cannot be asked (both documented). ``elicit`` and
+        ``autonomous`` take nothing but the person's answer, so they need a live request
+        on a client that can show a prompt. ``request_takeover`` asks this first: a
+        takeover nobody could hand back would lock every acting tool until a restart.
+        """
+        if self._config.consent_channel not in ("elicit", "autonomous"):
+            return True
+        from fastmcp.server.dependencies import get_context
+
+        try:
+            return _client_can_be_asked(get_context())
+        except RuntimeError:
+            return False
 
     def _trusted_origins(self) -> TrustedOrigins:
         """The operator's parsed list, re-read whenever the config's entries change."""
@@ -299,15 +337,28 @@ class ConsentBroker:
         detail: str,
         legacy_confirm: bool,
         subject: str = "",
+        person_only: bool = False,
     ) -> Decision:
         channel = self._config.consent_channel
         if channel == "off":
             return Decision(True, "off")
-        bypass = self._ask_bypass(origin)
+        bypass = None if person_only else self._ask_bypass(origin)
         if bypass is not None:
             return bypass
         if channel == "autonomous":
-            return self._ask_autonomous(origin, capability)
+            if not person_only:
+                return self._ask_autonomous(origin, capability)
+            # Autonomous answers for the open web, not for the person. Ask them if the
+            # client can; with nobody to ask, the answer is no.
+            decision = await self._ask_via_elicit(action, origin, capability, detail, subject)
+            if decision.channel == "unavailable":
+                return Decision(
+                    False,
+                    "denied",
+                    f"only the person can answer this, and they cannot be asked "
+                    f"({decision.detail})",
+                )
+            return decision
         if channel in ("elicit", "auto"):
             decision = await self._ask_via_elicit(action, origin, capability, detail, subject)
             if decision.channel != "unavailable":

@@ -44,28 +44,36 @@ async def require(
     """
     session = current_session_key(ctx)
     bought: list = []
-    for capability in capabilities:
-        decision = await ctx.consent.request(
-            action=action,
-            origin=target,
-            capability=capability,
-            session=session,
-            initiator=initiator,
-            detail=reason,
-            legacy_confirm=confirm,
-            subject=subject,
-        )
-        if not decision:
-            # Nothing acquired so far may linger either — the action is not happening.
-            ctx.perms.release_unspent(bought)
-            return (
-                ApprovalRequired(
-                    action, f"{capability.value} on {target.describe()}", asked=decision.asked
-                ).envelope(),
-                [],
+    try:
+        for capability in capabilities:
+            decision = await ctx.consent.request(
+                action=action,
+                origin=target,
+                capability=capability,
+                session=session,
+                initiator=initiator,
+                detail=reason,
+                legacy_confirm=confirm,
+                subject=subject,
             )
-        if decision.granted is not None:
-            bought.append(decision.granted)
+            if not decision:
+                # Nothing acquired so far may linger either — the action is not happening.
+                ctx.perms.release_unspent(bought)
+                return (
+                    ApprovalRequired(
+                        action, f"{capability.value} on {target.describe()}", asked=decision.asked
+                    ).envelope(),
+                    [],
+                )
+            if decision.granted is not None:
+                bought.append(decision.granted)
+    except BaseException:
+        # Cancelled (or failed) while a later scope was being asked: the client went
+        # away, so the action is not happening either, and a single-use scope already
+        # bought for it must not stay live for its whole lease. ``CancelledError`` is a
+        # BaseException, which is exactly the case this exists for.
+        ctx.perms.release_unspent(bought)
+        raise
     return None, bought
 
 
@@ -87,6 +95,10 @@ async def released(ctx: ServerContext, bought: list, grace_s: float | None = Non
         with ctx.session.dialogs.acting():
             yield
     finally:
+        # A grant bound to an opaque page ends with the call itself, with no grace: its
+        # navigation (and every redirect of it) is over once the call returns, and any
+        # time left is time an about:blank popup could ride it.
+        ctx.perms.end_action_scoped(bought)
         if grace > 0:
             # An async context manager always has a running loop, so this needs
             # no fallback — the zero case below is the only other path.
