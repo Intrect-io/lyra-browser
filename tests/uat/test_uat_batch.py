@@ -34,6 +34,13 @@ STUB = textwrap.dedent(
             fh.write(f"{what} {pid} {time.monotonic():.3f}\\n")
     mark("start")
     mode = spec.persona.notes
+    if mode.startswith("await:"):
+        # Stay up until the peer has started too (or give up after 15 s): whether two runs
+        # overlap must not hinge on how fast a loaded host starts a Python process.
+        peer = mode.split(":", 1)[1]
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and f"start {peer} " not in log.read_text():
+            time.sleep(0.05)
     if mode == "crash":
         print("boom: no browser", file=sys.stderr)
         sys.exit(3)
@@ -134,9 +141,12 @@ def events(log: Path) -> dict[tuple[str, str], float]:
 
 @pytest.mark.asyncio
 async def test_parallel_group_overlaps_and_sequential_group_does_not(tmp_path, stub_launcher):
+    # a and b each wait for the other to have started: if the group ran them one after
+    # the other, the first would wait out its 15 s and still end before the second began.
+    peers = {"a": "await:b", "b": "await:a"}
     batch = make_batch(
         tmp_path,
-        {pid: persona(pid, 0.7) for pid in ("a", "b", "c", "d")},
+        {pid: persona(pid, 0.7, peers.get(pid, "")) for pid in ("a", "b", "c", "d")},
         [
             {"name": "anon", "mode": "parallel", "personas": ["a", "b"]},
             {"name": "account", "mode": "sequential", "personas": ["c", "d"]},
