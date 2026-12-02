@@ -71,6 +71,12 @@ class _El:
     object_id: str
 
 
+def _area(quad: list[float]) -> float:
+    """The area of a content quad (x1, y1, ... x4, y4), by the shoelace formula."""
+    xs, ys = quad[0::2], quad[1::2]
+    return abs(sum(xs[i] * ys[(i + 1) % 4] - xs[(i + 1) % 4] * ys[i] for i in range(4))) / 2
+
+
 class _Retry:
     """Returned by an attempt that should be tried again."""
 
@@ -336,6 +342,9 @@ class Locator:
             if _is_detached(exc):
                 raise
             return None
+        # The first box with an area, as Playwright picks it: a zero-size fragment (the
+        # trailing space of a wrapped link, say) is no place to click.
+        quads = [q for q in quads if _area(q) > 0.99] or quads
         if not quads:
             return None
         quad = quads[0]

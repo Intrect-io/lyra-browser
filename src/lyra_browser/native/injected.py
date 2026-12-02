@@ -199,7 +199,12 @@ HIT_JS = (
     + _HELPERS
     + r"""
   const e = this;
-  const r = e.getBoundingClientRect();
+  // The point the click lands on: the centre of the element's first box with an area,
+  // as the click itself aims (``Locator._point``, the first content quad; Playwright's
+  // clickable point too). A link that wraps has two boxes, and the centre of the
+  // rectangle around both lies between them, on whatever holds the link.
+  const boxes = [...e.getClientRects()].filter((b) => b.width * b.height > 0.99);
+  const r = boxes[0] || e.getBoundingClientRect();
   const x = r.x + r.width / 2, y = r.y + r.height / 2;
   let hit = e.ownerDocument.elementFromPoint(x, y);
   while (hit && hit.shadowRoot) {
