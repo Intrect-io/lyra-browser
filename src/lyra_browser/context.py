@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .activity import CallActivity
 from .approval import CollaborationState
 from .audit import AuditLog
 from .compare import Snapshots
@@ -56,6 +57,10 @@ class ServerContext:
     """Who holds the browser and what they hold (see spaces.py). Built from ``perms``,
     ``snapshots`` and ``collab`` when not supplied: with spaces off there is one space, and
     those three are its own objects, so every caller that reads them reads that space's."""
+    activity: CallActivity | None = None
+    """Which sessions have a call running, and when each one's last call ended (see
+    activity.py): a session is idle only when it has none running, counted from the end of
+    the last. Fed by the middleware ``tools.register_all`` adds."""
     step_hook: StepHook | None = None
     """Wraps each step ``run_steps`` runs, as a host's middleware wraps a tool call.
 
@@ -81,6 +86,8 @@ class ServerContext:
             self.guard = NavigationGuard(self.config, self.perms, self.audit, collab=self.collab)
         if self.claim_lock is None:
             self.claim_lock = asyncio.Lock()
+        if self.activity is None:
+            self.activity = CallActivity()
         if self.downloads is None:
             self.downloads = Downloads(
                 self.config,
@@ -296,7 +303,10 @@ async def _claim_space(ctx: ServerContext) -> None:
     space.seen_at = now
     CALLER.set(key)
     for other in ctx.spaces.all():
-        idle_for = now - other.seen_at
+        # Idle is quiet: no call of its own running, for the timeout since the last ended.
+        # A space part-way through a long call (a slow page, a consent dialog nobody has
+        # answered yet) is working, not gone.
+        idle_for = ctx.activity.quiet_for(other.key, other.seen_at, now)
         if other is not space and idle_for > ctx.config.owner_idle_timeout_s:
             ctx.audit.record(
                 "session",
@@ -304,6 +314,7 @@ async def _claim_space(ctx: ServerContext) -> None:
                 status="owner_timed_out",
             )
             await _release_space(ctx, other, close=True)
+            ctx.activity.forget(other.key)
     return None
 
 
@@ -321,7 +332,9 @@ async def _claim_locked(ctx: ServerContext, *, claim: bool) -> dict | None:
             # handoff would close the window they are reading from.
             ctx.owner_seen_at = time.monotonic()
         return None
-    idle_for = time.monotonic() - ctx.owner_seen_at
+    # Quiet since the later of its last call starting and its last call ending; zero while
+    # one of its calls is still running, so a working holder is never displaced mid-call.
+    idle_for = ctx.activity.quiet_for(ctx.owner_session, ctx.owner_seen_at)
     if (
         ctx.owner_session is not None
         and ctx.owner_session != key
