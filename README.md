@@ -1958,9 +1958,13 @@ pre-commit install # enable hooks
 
 Real-browser gates live in `scripts/verify_*_e2e.py`, for
 example `python scripts/verify_browser_e2e.py --headless-only`, or headful under
-`xvfb-run -a`. `.github/workflows/browser-gates.yml` runs thirteen of them nightly
+`xvfb-run -a`. `.github/workflows/browser-gates.yml` runs twenty-two of them nightly
 (and on demand) for both drivers, on ubuntu with Xvfb; a red nightly run is the signal
-that a driver change regressed something the fake-page unit suite cannot see.
+that a driver change regressed something the fake-page unit suite cannot see. On the
+native row it also runs `verify_native_parity_e2e.py` and keeps a tree-read timing record
+(`scripts/measure_tree_latency.py`, `tree-latency.json` in the run's evidence; a hosted
+runner's timing is a record, not a gate). `verify_shared_e2e.py` stays local: it needs
+a per-user runtime directory a hosted runner does not promise.
 `python scripts/verify_vnc_e2e.py` is the persistent-display gate: its own Xvfb and
 x11vnc on a free display and loopback port, never the host's install.
 
