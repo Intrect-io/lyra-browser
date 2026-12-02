@@ -313,3 +313,94 @@ def test_a11_an_existing_world_readable_data_dir_is_closed(tmp_path):
     cfg.ensure_dirs()
 
     assert _mode(data) == 0o700
+
+
+# -- review of the S4 fixes ----------------------------------------------------------
+
+
+async def test_a06_with_spaces_on_no_site_is_granted_the_position(tmp_path, monkeypatch):
+    """A permission belongs to the origin in every tab; granted for one space, another's
+    tab (or the user's) on that site would read the real position."""
+    ctx, pa, pb, _ = _two_spaces(tmp_path)
+
+    result = await _emulate_as(ctx, "a", pa, monkeypatch, latitude=1, longitude=2)
+
+    assert result["status"] == "ok" and "not granted" in result["note"]
+    assert pa.context.granted == [], "no origin-wide grant"
+    assert any(m == "Emulation.setGeolocationOverride" for m, _ in pa.context.cdp_calls)
+
+
+async def test_a06_letting_go_of_the_browser_takes_the_emulation_with_it(make_ctx, tools_of, page):
+    from lyra_browser.context import release_ownership
+
+    ctx = make_ctx()
+    emulate = (await tools_of(ctx))["set_emulation"]
+    await emulate(latitude=52.5, longitude=13.4, locale="de-DE")
+
+    await release_ownership(ctx, close=False)
+
+    assert page.context.cleared == 1, "the grant goes with the holder"
+    later = FakePage("https://start.example/next")
+    for observer in ctx.session.page_observers:
+        observer(later)
+    await asyncio.sleep(0.1)
+    assert later.context.cdp_calls == [], "the next holder's tabs are not overridden"
+
+
+async def test_a09_a_list_too_long_to_show_whole_is_not_asked_about(
+    make_ctx, tools_of, page, tmp_path, asked
+):
+    ctx = make_ctx()
+    ctx.config.consent_channel = "elicit"
+    files = []
+    for i in range(200):
+        f = tmp_path / f"resume-{i:03d}-{'x' * 20}.pdf"
+        f.write_text("cv")
+        files.append(str(f))
+    tools = await tools_of(ctx)
+
+    result = await tools["upload_file"](selector="#pick", paths=files)
+
+    assert result["status"] == "needs_approval"
+    assert asked == [], "a clipped prompt is never shown: its yes would cover the cut"
+
+
+async def test_a09_a_same_size_overwrite_after_the_yes_is_not_sent(
+    make_ctx, tools_of, page, tmp_path, monkeypatch, asked
+):
+    ctx = make_ctx()
+    ctx.config.consent_channel = "elicit"
+    target = tmp_path / "report.txt"
+    target.write_text("A" * 64)
+    tools = await tools_of(ctx)
+
+    import lyra_browser.tools.forms as forms
+
+    real = forms._identity
+    calls = {"n": 0}
+
+    def swapped(paths):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            target.unlink()
+            target.write_text("B" * 64)  # same size, another file
+        return real(paths)
+
+    monkeypatch.setattr(forms, "_identity", swapped)
+    result = await tools["upload_file"](selector="#pick", paths=[str(target)])
+
+    assert result["status"] == "error" and "changed" in result["reason"]
+
+
+def test_a11_an_operators_existing_download_dir_keeps_its_mode(tmp_path):
+    from lyra_browser.private import private_dir
+
+    shared = tmp_path / "team-drop"
+    shared.mkdir()
+    os.chmod(shared, 0o2775)
+
+    private_dir(shared)
+
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o2775
+    made = private_dir(shared / "lyra" / "new")
+    assert _mode(made) == 0o700 and _mode(made.parent) == 0o700

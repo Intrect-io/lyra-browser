@@ -92,8 +92,12 @@ written:
 - `upload_file` — attaches local files to an `input[type=file]`. A styled picker
   usually keeps it hidden, which is fine. The `UPLOAD` prompt names each file (its
   resolved path, so a link is named by what it points to) and its size, above the
-  model's reason, and the approval covers exactly those: a file that changed after the
-  yes is not sent. A missing path is reported only after that prompt, so the tool
+  model's reason (labelled as the agent's), and the approval covers exactly those: a file
+  that changed after the yes (even at the same size) is not sent, and the resolved paths
+  are what is handed over. A list too long to show whole (over 4000 characters) is not
+  asked about at all: a clipped prompt's yes would cover what was cut off. The page
+  reads the file when it sends it, so the file itself should not be rewritten until
+  then. A missing path is reported only after that prompt, so the tool
   cannot be used to probe which files exist. `evaluate`'s prompt likewise shows the
   expression itself.
 - `save_draft` — sends the form while keeping the item private. It names the
@@ -574,9 +578,13 @@ What a task needs beyond reading and clicking (`src/lyra_browser/tools/tasks.py`
   are told about place and language: `navigator.geolocation` (and the permission it
   needs), `Intl`/`navigator.language`, the time zone. For the caller's tabs and every
   tab it opens after: with spaces on, another space's tabs and the user's are never
-  touched. The geolocation permission is granted to the origins of those tabs only (never
-  every site), and `clear=true` takes it back with the override, so no site is left with
-  the real position. `Accept-Language` and the IP address do not change.
+  touched. With spaces off the geolocation permission is granted to the origins of those
+  tabs only (never every site); with spaces on it is not granted at all, because a
+  permission belongs to the site in every tab, another space's and the user's included,
+  so the site asks the user for it (headless: refused). `clear=true`, closing the
+  browser or handing it on takes the permission back with the override, so no site is
+  left with the real position and no later holder inherits the override.
+  `Accept-Language` and the IP address do not change.
 
 Reading cookies and web storage is `storage` (DevTools, below); there is no second tool
 for it. `scripts/verify_task_tools_e2e.py` is the real-browser gate.
@@ -650,7 +658,8 @@ Captures go to `<data_dir>/captures` unless `LYRA_BROWSER_CAPTURE_DIR` says othe
 Everything lyra keeps there is from the person's logged-in browser, so the data dir and
 every directory lyra makes for captures, HARs, downloads, deliverables, the audit trail
 and a profile import's staging is owner-only (0700), and each file it writes is 0600,
-whatever the umask. An existing data dir is closed to 0700 when lyra starts.
+whatever the umask. An existing data dir is closed to 0700 when lyra starts; a download,
+capture or deliverables dir the operator made elsewhere keeps the mode they gave it.
 `inline=true` adds the base64 for a client with no access to this filesystem.
 
 Captures are written atomically and pruned oldest-first

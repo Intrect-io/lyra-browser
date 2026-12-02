@@ -301,6 +301,20 @@ def _upload_listing(paths: list[Path]) -> str:
     return "\n".join(lines)
 
 
+def _identity(paths: list[Path]) -> list[tuple]:
+    """What makes each file *that* file, beyond what the prompt shows: device, inode, size
+    and modification time of what the path resolves to. A same-size overwrite or a swapped
+    file changes it."""
+    out = []
+    for path in paths:
+        try:
+            st = path.resolve(strict=True).stat()
+            out.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+        except OSError:
+            out.append(None)
+    return out
+
+
 def _size(n: int) -> str:
     for unit in ("bytes", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
@@ -773,6 +787,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         # size, written here, never the model's description of them. Whether a path exists
         # is answered only after that prompt, so the tool is no probe for files on disk.
         listing = _upload_listing(wanted)
+        approved = _identity(wanted)
         denied, bought = await require(
             ctx,
             "upload_file",
@@ -802,12 +817,14 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 }
             # Exactly the files the prompt named: had one changed since (replaced, grown,
             # turned into a link to something else), the approval was for another file.
-            if _upload_listing(wanted) != listing:
+            if _upload_listing(wanted) != listing or _identity(wanted) != approved:
                 return {
                     "status": "error",
                     "reason": "A file changed after it was approved; nothing was attached.",
                 }
-            await target.set_input_files([str(p) for p in wanted])
+            # The resolved paths, as named in the prompt: a link retargeted from here on
+            # does not change which file is handed over.
+            await target.set_input_files([str(p.resolve()) for p in wanted])
             ctx.audit.record(
                 "upload_file",
                 {"selector": selector, "files": [str(p) for p in wanted]},

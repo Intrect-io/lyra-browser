@@ -816,7 +816,7 @@ def import_profile(
             # Importing the storage without the cookies would be half a login.
             raise ImportError_(_KEYRING_HINTS.get(keyring, _KEYRING_HINTS["error"]))
 
-    private_dir(config.data_dir)
+    private_dir(config.data_dir, close_existing=True)
     lock = _profile_lock(config)
     if not lock.try_acquire():
         raise ImportError_(

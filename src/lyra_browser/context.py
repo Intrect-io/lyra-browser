@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .activity import CallActivity
@@ -71,6 +71,10 @@ class ServerContext:
     ``{"id", "index"}`` and a callable that runs it, and returns what it returns."""
     challenges: ChallengeLedger | None = None
     """How often each bot check has stopped the agent. See challenge.py."""
+    release_hooks: list = field(default_factory=list)
+    """Called with a space's key (``"holder"`` with spaces off) when it lets go of the
+    browser, before its tabs close: what a tool keeps per space (set_emulation's
+    overrides and permission grants) goes with it, never to the next holder."""
 
     def __post_init__(self) -> None:
         # Spaces on: the takeover and the user's turn are each space's own. ``collab`` then
@@ -224,6 +228,7 @@ async def _release_space(ctx: ServerContext, space: Space, *, close: bool) -> No
     The browser itself closes only when no tab is left that anyone else needs: closing
     a headful Chrome's last window quits it, which another space or the user would feel.
     """
+    await _run_release_hooks(ctx, space.key)
     space.release()
     ctx.spaces.remove(space)
     dialogs = getattr(ctx.session, "dialogs", None)
@@ -243,6 +248,14 @@ async def _release_space(ctx: ServerContext, space: Space, *, close: bool) -> No
             pass
 
 
+async def _run_release_hooks(ctx: ServerContext, key: str | None) -> None:
+    for hook in list(ctx.release_hooks):
+        try:
+            await hook(key)
+        except Exception:  # noqa: BLE001 - one tool's cleanup must not keep the browser held
+            pass
+
+
 async def _release_ownership(ctx: ServerContext, *, close: bool) -> None:
     """Let go of the browser: grants go with the window, always.
 
@@ -254,6 +267,7 @@ async def _release_ownership(ctx: ServerContext, *, close: bool) -> None:
     holder's document is still loaded and can still start navigations, which the
     guard would judge, and charge, against whoever now holds the session.
     """
+    await _run_release_hooks(ctx, "holder")
     # Grants, the user's turn and the captures: everything the holder's space earned.
     ctx.spaces.holder.release()
     if close:

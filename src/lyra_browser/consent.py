@@ -60,12 +60,14 @@ _TRUSTABLE = frozenset({Capability.NAVIGATE, Capability.INTERACT})
 _SENDABLE = frozenset({Capability.SUBMIT, Capability.UPLOAD})
 
 
-_MAX_SHOWN_CHARS = 800
+# What a tool shows is shown whole or not asked about at all: clipped, a yes would cover a
+# tail nobody saw (more files, the rest of a script).
+MAX_SHOWN_CHARS = 4000
 
 
 def _clip_shown(text: str) -> str:
-    """What the tool shows, bounded: an expression or a file list can be long."""
-    return text if len(text) <= _MAX_SHOWN_CHARS else text[:_MAX_SHOWN_CHARS] + "… (truncated)"
+    """For the audit row only, where a bound is harmless: the prompt never clips."""
+    return text if len(text) <= MAX_SHOWN_CHARS else text[:MAX_SHOWN_CHARS] + "… (truncated)"
 
 
 def _client_can_be_asked(ctx: object) -> bool:
@@ -225,6 +227,22 @@ class ConsentBroker:
                 origin,
                 capability,
                 Decision(False, "denied", f"origin is on denied_origins (matched {denied_entry})"),
+                subject=subject,
+                shown=shown,
+            )
+        if len(shown) > MAX_SHOWN_CHARS:
+            # Too long to show whole, so not askable: a clipped prompt's yes would cover
+            # what was cut off. Before every channel, the lists and bypass included.
+            return self._record(
+                action,
+                origin,
+                capability,
+                Decision(
+                    False,
+                    "denied",
+                    f"what would be approved is {len(shown)} characters, over the "
+                    f"{MAX_SHOWN_CHARS} a prompt shows whole; split it",
+                ),
                 subject=subject,
                 shown=shown,
             )
@@ -488,9 +506,12 @@ class ConsentBroker:
             where = f"{where} — {named}"
         prompt = f"Allow {action} — {capability.value} on {where}?"
         if shown:
-            # The tool's own account of what happens, before the model's reason for it.
-            prompt = f"{prompt}\n{_clip_shown(shown)}"
-        if detail:
+            # The tool's own account of what happens, before the model's reason for it,
+            # which is labelled as the agent's so it cannot pass for part of the list.
+            prompt = f"{prompt}\n{shown}"
+            if detail:
+                prompt = f"{prompt}\nThe agent's reason: {detail}"
+        elif detail:
             prompt = f"{prompt}\n{detail}"
         try:
             with anyio.fail_after(self._config.consent_timeout_s):

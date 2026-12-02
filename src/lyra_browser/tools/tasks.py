@@ -28,6 +28,7 @@ import contextlib
 import hashlib
 import json
 import re
+import time
 import weakref
 from collections.abc import Iterable
 from pathlib import Path
@@ -45,6 +46,8 @@ from .aftermath import Aftermath
 from .scope import page_origin, require
 
 _EVAL_TIMEOUT_MS = 3000
+# How long a new tab is waited for to be adopted into its space (set_emulation).
+_ADOPT_WAIT_S = 3.0
 _MAX_RESULT_CHARS = 12000
 _MAX_DOWNLOAD_CHARS = 50000
 _MAX_DELIVERABLE_BYTES = 1_000_000
@@ -335,9 +338,15 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         return owner.key if owner is not None else None
 
     async def follow(page: Any) -> None:
-        # A tick first: the tab is adopted into its space by another observer.
-        await asyncio.sleep(0)
-        key = key_of_page(page)
+        # The tab is adopted into its space by another observer, which may wait on the
+        # spaces lock: look again for a while rather than once.
+        key = None
+        deadline = time.monotonic() + _ADOPT_WAIT_S
+        while True:
+            key = key_of_page(page)
+            if key is not None or time.monotonic() > deadline:
+                break
+            await asyncio.sleep(0.05)
         state = emulations.get(key) if key is not None else None
         if state and id(page) not in tabs_seen:
             tabs_seen.add(id(page))
@@ -353,6 +362,19 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     observers = getattr(ctx.session, "page_observers", None)
     if isinstance(observers, list):
         observers.append(on_new_tab)
+
+    async def on_release(key: str | None) -> None:
+        # The space lets go of the browser: its overrides do not pass to the next holder's
+        # tabs, and the permission granted for them is taken back.
+        emulations.pop(key or "", None)
+        if granted.pop(key or "", None):
+            page = next(iter(ctx.session.open_pages()), None)
+            if page is not None:
+                await reset_permissions(page)
+
+    hooks = getattr(ctx, "release_hooks", None)
+    if isinstance(hooks, list):
+        hooks.append(on_release)
 
     @mcp.tool
     async def drag(
@@ -619,7 +641,16 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         failed = []
         # This caller's tabs only: another space's and the user's are not theirs to move.
         mine = visible_pages(ctx) if hasattr(ctx.session, "open_pages") else [page]
-        if state.get("geolocation"):
+        notes = []
+        if state.get("geolocation") and ctx.spaces.concurrent:
+            # A permission is the origin's in every tab, not the caller's tab's: granted
+            # here, another space's or the user's tab on that site would read the real
+            # position with no prompt. So the site asks for it, as it would anyway.
+            notes.append(
+                "Spaces are on, so the geolocation permission is not granted for you: "
+                "the site asks the user for it (headless: it is refused)."
+            )
+        elif state.get("geolocation"):
             origins = {o.describe() for tab in mine if not (o := page_origin(tab)).is_opaque}
             granted.setdefault(key, set()).update(origins)
             problem = await grant_geolocation(page, sorted(origins))
@@ -627,12 +658,8 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 failed.append(f"Browser.grantPermissions: {problem}")
         elif clear and granted.pop(key, None):
             # The permission is taken back with the override: left behind, it hands any
-            # tab the real position. Grants are browser-wide, so the other spaces' are
-            # put back afterwards.
+            # tab the real position.
             problem = await reset_permissions(page)
-            if not problem:
-                for other in granted.values():
-                    problem = problem or await grant_geolocation(page, sorted(other))
             if problem:
                 failed.append(f"Browser.resetPermissions: {problem}")
         for tab in mine:
@@ -643,4 +670,5 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             "status": "error" if failed else "ok",
             "emulation": dict(emulation),
             **({"failed": failed} if failed else {}),
+            **({"note": " ".join(notes)} if notes else {}),
         }

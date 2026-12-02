@@ -841,6 +841,6 @@ class Config:
 
     def ensure_dirs(self) -> None:
         # Owner-only (private.py): what lands here came from the person's browser.
-        private_dir(self.data_dir)
+        private_dir(self.data_dir, close_existing=True)
         private_dir(self.profile_dir)
         private_dir(self.capture_dir)

@@ -20,8 +20,13 @@ DIR_MODE = 0o700
 FILE_MODE = 0o600
 
 
-def private_dir(path: Path | str) -> Path:
-    """``mkdir -p`` with every directory it makes, and ``path`` itself, owner-only."""
+def private_dir(path: Path | str, *, close_existing: bool = False) -> Path:
+    """``mkdir -p`` with every directory it makes owner-only.
+
+    A directory that already exists keeps its mode, unless ``close_existing`` (lyra's own
+    data dir): an operator who points the download or capture dir at a group-shared
+    directory chose its mode, and lyra does not take that away.
+    """
     path = Path(path)
     missing = []
     for parent in (path, *path.parents):
@@ -29,7 +34,7 @@ def private_dir(path: Path | str) -> Path:
             break
         missing.append(parent)
     path.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
-    for made in (*missing, path):
+    for made in (*missing, *((path,) if close_existing else ())):
         with contextlib.suppress(OSError):
             os.chmod(made, DIR_MODE)
     return path
