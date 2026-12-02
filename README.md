@@ -950,6 +950,70 @@ episodes per arm, step budget 40, policy `autonomous`, Chrome 157.0.8103.38, lyr
   `verify_steps_e2e.py`), which this measurement neither confirms nor contradicts in
   tokens.
 
+#### Shorter tool descriptions, side by side (`haiku-r5-docs-full.json`, `haiku-r5-docs-lean.json`)
+
+The tool descriptions were cut to their contracts (see "What a turn carries" under
+Development). To check that no model lost what it needs, the build before the cut (`full`,
+lyra d754f486f173, exported with `git archive`) and the build after it (`lean`, lyra
+5057447e7021) ran in one systemd unit, interleaved by repeat with the first arm alternating:
+`scripts/eval_ab_python.sh`, one Python interpreter per arm, each checked to import lyra
+from its own tree. The two trees differ only in description text under `src/`; the tasks
+and the harness came from the lean checkout for both arms. Claude-code brain, model
+`haiku`, Claude Code 2.1.334, 8 tasks x 5 repeats = 40 episodes per arm per suite, Chrome
+157.0.8103.38, 2026-12-02. An earlier attempt stopped at about episode 72 when its
+temporary files disappeared; none of it is used.
+
+The brain runs with `--tools ""`, and that leaves Claude Code no tool search: lyra's
+schemas go out in full with every request, whatever `ENABLE_TOOL_SEARCH` says. A one-turn
+probe the same day (generic client, `--tools ""`) measured 3.5k input tokens with no MCP
+server, 22.8k with the full build and 15.1k with the lean one (15.0k with tool search off).
+
+Flow suite (step budget 40, policy `autonomous`). Medians per task, full -> lean:
+
+| task | success | tool calls | steps | seconds | tokens (in + cache + out) |
+|---|---|---|---|---|---|
+| `flow_wizard` | 5/5 -> 5/5 | 13 -> 18 | 21 -> 25 | 25 -> 29 | 192k -> 161k |
+| `flow_search` | 5/5 -> 5/5 | 8 -> 8 | 14 -> 13 | 19 -> 18 | 155k -> 109k |
+| `flow_table` | 5/5 -> 5/5 | 20 -> 23 | 24 -> 24 | 28 -> 28 | 260k -> 215k |
+| `flow_settings` | 5/5 -> 5/5 | 19 -> 20 | 20 -> 21 | 29 -> 30 | 239k -> 209k |
+| `flow_iframe` | 5/5 -> 5/5 | 9 -> 10 | 14 -> 15 | 20 -> 16 | 158k -> 111k |
+| `flow_cookie` | 5/5 -> 5/5 | 16 -> 19 | 19 -> 22 | 29 -> 29 | 249k -> 158k |
+| `flow_cart` | 5/5 -> 5/5 | 11 -> 12 | 12 -> 13 | 20 -> 21 | 153k -> 113k |
+| `flow_validation` | 5/5 -> 5/5 | 15 -> 14 | 23 -> 22 | 31 -> 31 | 246k -> 186k |
+| **all 40** | **40/40 -> 40/40** | **13.5 -> 14.5** | **19.5 -> 21** | **25 -> 26** | **210k -> 160k** |
+
+V2 suite (step budget 25, policy `closed`). Medians per task, full -> lean:
+
+| task | success | tool calls | steps | seconds | tokens (in + cache + out) |
+|---|---|---|---|---|---|
+| `tiny_find` | 5/5 -> 3/5 | 18 -> 21 | 19 -> 22 | 38 -> 42 | 362k -> 319k |
+| `tall_bar` | 5/5 -> 5/5 | 15 -> 16 | 16 -> 17 | 27 -> 28 | 265k -> 219k |
+| `far_target` | 5/5 -> 5/5 | 11 -> 14 | 12 -> 15 | 21 -> 25 | 191k -> 180k |
+| `hover_tip` | 4/5 -> 5/5 | 13 -> 14 | 14 -> 15 | 30 -> 27 | 263k -> 173k |
+| `regression` | 3/5 -> 5/5 | 6 -> 9 | 7 -> 10 | 17 -> 15 | 94k -> 95k |
+| `overlap` | 1/5 -> 5/5 | 8 -> 10 | 9 -> 11 | 17 -> 17 | 132k -> 95k |
+| `faint_text` | 1/5 -> 5/5 | 5 -> 4 | 6 -> 5 | 12 -> 10 | 73k -> 49k |
+| `misaligned` | 5/5 -> 5/5 | 6 -> 6 | 7 -> 7 | 16 -> 16 | 124k -> 83k |
+| **all 40** | **29/40 -> 38/40** | **9.5 -> 10** | **10.5 -> 11** | **19 -> 20** | **164k -> 116k** |
+
+- **Success did not drop.** Flow: 40/40 in both arms. V2: 29/40 -> 38/40. The guard
+  allowed lean to lose one flow episode and two v2 episodes; it lost none overall.
+- **The v2 gain is not explained.** `overlap` and `faint_text` went from 1/5 to 5/5 and
+  `regression` from 3/5 to 5/5, while `tiny_find` went from 5/5 to 3/5. The full arm's
+  weak tasks are the ones `haiku-r5-after.json` was weak on (`overlap` 1/5, `faint_text`
+  1/5). The episodes used the same tools in both arms (screenshot, read_page, click; no
+  `inspect_layout`); each full-arm miss on those two tasks made one click, failed the
+  server's check and finished with the persona reporting `blocked`. At N=5 per task this
+  is a guard that passed, not a measured gain.
+- **Tokens: 24% fewer on flow, 18% fewer on v2.** Total tokens, lean over full: flow 0.764
+  (95% interval 0.719 to 0.811), v2 0.822 (0.733 to 0.917), bootstrap within tasks, 5,000
+  resamples. Lean is lower on every flow task. Cache reads per model turn (an episode's
+  cache reads over its calls + 1) fell from a median of 14.3k to 9.4k tokens on flow
+  (15.4k to 11.4k on v2), about what the shorter list saves per request. Almost all of these tokens are cache reads, so cost fell less: flow
+  $0.181 -> $0.168 for 40 episodes, v2 $0.184 -> $0.175.
+- Calls and steps did not fall: the median episode made 13.5 -> 14.5 calls on flow and
+  9.5 -> 10 on v2.
+
 ## Permissions
 
 The agent declares what it intends; the browser is judged on what it actually
@@ -1891,13 +1955,18 @@ x11vnc on a free display and loopback port, never the host's install.
   | claude-code | 32,518 (55%) | 14,543 (35%) |
   | lyra-uat default set | 18,988 (55%) | 8,380 (35%) |
 
-  At ~4 characters a token, a client that sends every schema with each request now
-  sends about 5.1k fewer tokens per turn as a generic client, and 6.6k fewer as
-  claude-code with tool search off.
+  At ~4 characters a token that would be about 5.1k fewer tokens per turn for a client
+  that sends every schema with each request as a generic client, and 6.6k as claude-code
+  with tool search off. The estimate runs low for JSON schemas: a one-turn `claude -p`
+  probe measured 22.8k -> 15.1k input tokens for the generic client, 7.7k fewer (see
+  "Shorter tool descriptions, side by side").
 
   The lyra-uat persona system prompt is another 5,298 characters. A client that sends
   every schema with every request pays for the whole list on every turn: Hermes, a
-  generic MCP client, and Claude Code with tool search off.
+  generic MCP client, Claude Code with tool search off, and lyra-uat's claude-code
+  brain, whose `--tools ""` leaves Claude Code no tool search. What the cut did to a
+  model's success and tokens is measured in `haiku-r5-docs-lean.json` (see "Shorter tool
+  descriptions, side by side").
 
 - **Real-sites gate** — `python scripts/verify_realsites.py` (needs the internet) visits ten
   live sites and a loopback control, reads each as a tree and as text, clicks its first
