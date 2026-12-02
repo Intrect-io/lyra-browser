@@ -137,3 +137,48 @@ async def test_a15_network_request_and_the_har_hide_a_redirects_code(make_ctx, t
     text = json.dumps(detail) + Path(har["har_path"]).read_text(encoding="utf-8")
 
     assert "OAUTH-SECRET-2" not in text and "RESET-SECRET-4" not in text
+
+
+# -- review of the S3 fixes ----------------------------------------------------------
+
+
+def test_a15_a_url_in_any_header_spelling_loses_its_query():
+    cases = {
+        "refresh": "0; Url=https://a.example/cb?code=R1",
+        "link": "<https://cdn.example/f.js?sig=R2>; rel=preload",
+        ":path": "/reset?token=R3",
+        "content-security-policy": "default-src 'self'; report-uri https://r.example/r?k=R4",
+        "ping-to": "https://bank.example/reset?token=R5",
+        "x-original-url": "/p?code=R6",
+    }
+    out = redact_headers(cases)
+    for name, value in out.items():
+        secret = "R" + str(list(cases).index(name) + 1)  # R1..R6, as written above
+        assert f"={secret}" not in value and "<redacted:" in value, (name, value)
+    assert redact_headers({"refresh": "0;https://a.example/cb?code=R7"})["refresh"].endswith(
+        "?<redacted: code>"
+    )
+    assert redact_headers({"accept": "text/html;q=0.9"})["accept"] == "text/html;q=0.9"
+
+
+def test_a14_a_value_only_query_is_not_shown_as_a_name():
+    from lyra_browser.origin import loggable_url
+
+    assert "8f3kTOKEN" not in loggable_url("https://a.example/reset?8f3kTOKEN")
+
+
+async def test_a10_one_local_files_inspect_opens_no_other_file(make_ctx, tools_of, page):
+    ctx, tools = await _logged(make_ctx, tools_of, page)
+    _finished(page, "file:///home/u/private/notes.json", body='{"note": "FILE-SECRET"}')
+    _finished(page, "file:///tmp/harmless.json", body='{"ok": 1}')
+    ctx.perms.grant(
+        "default",
+        parse_origin("file:///tmp/harmless.json"),
+        Capability.INSPECT,
+        subject="file:///tmp/harmless.json",
+    )
+
+    out = await tools["export_har"](include_bodies=True, confirm=True)
+    text = Path(out["har_path"]).read_text(encoding="utf-8")
+
+    assert "FILE-SECRET" not in text and "private/notes" in text

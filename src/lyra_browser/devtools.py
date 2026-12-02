@@ -42,7 +42,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .origin import loggable_url
+from .origin import loggable_url, redacted_query
 
 # The viewer of a read that sees every entry: spaces off.
 ALL: Any = object()
@@ -62,17 +62,28 @@ _SECRET_WORDS = re.compile(r"(token|secret|api-?key|session|csrf|xsrf|auth|passw
 _CONSOLE_LEVELS = ("debug", "log", "info", "warning", "error")
 
 
-# Headers whose value is a URL: a redirect's target (an OAuth ``code=`` rides in it) and the
-# page a request came from (a reset token in that page's query). Redacted like any URL.
-_URL_HEADERS = frozenset({"location", "content-location", "referer", "referrer"})
+# A URL anywhere in a header value: a redirect's target (an OAuth ``code=`` rides in it), the
+# page a request came from (a reset token in its query), a ``Link`` preload's signed URL, a
+# CSP ``report-uri``, a ``Ping-To``, a ``Refresh`` in any of its spellings, HTTP/2's
+# ``:path``. Absolute or relative, its query is the part that goes.
+_QUERY_IN_URL = re.compile(
+    r"((?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^\s<>\"',;?#]*|/[^\s<>\"',;?#]*|^)\?([^\s<>\"',;#]*)"
+)
+# Userinfo in an absolute URL: ``https://user:pass@host``.
+_USERINFO = re.compile(r"(//)[^/\s<>\"',;@]*@")
+
+
+def _redact_urls(value: str) -> str:
+    """``value`` with every URL's query values and userinfo gone, the rest as it was."""
+    value = _USERINFO.sub(r"\1<redacted-userinfo>@", value)
+    return _QUERY_IN_URL.sub(lambda m: f"{m.group(1)}?{redacted_query(m.group(2))}", value)
 
 
 def redact_headers(headers: dict[str, str] | None, *, full_urls: bool = False) -> dict[str, str]:
     """Headers with credential values replaced: names stay, so "was it sent" is answered.
 
-    A header that carries a URL keeps it without query values or userinfo, as every URL
-    shown without INSPECT does; ``full_urls`` (INSPECT held) keeps it whole. A ``refresh``
-    header's ``url=`` part likewise.
+    A URL inside any header value keeps no query values or userinfo, as every URL shown
+    without INSPECT does; ``full_urls`` (INSPECT held) keeps it whole.
     """
     out: dict[str, str] = {}
     for name, value in (headers or {}).items():
@@ -83,13 +94,8 @@ def redact_headers(headers: dict[str, str] | None, *, full_urls: bool = False) -
             out[key] = REDACTED
         elif full_urls:
             out[key] = text
-        elif key in _URL_HEADERS:
-            out[key] = loggable_url(text)
-        elif key == "refresh":
-            head, sep, url = text.partition("url=") if "url=" in text else text.partition("URL=")
-            out[key] = head + sep + loggable_url(url.strip()) if sep else text
         else:
-            out[key] = text
+            out[key] = _redact_urls(text)
     return out
 
 

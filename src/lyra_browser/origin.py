@@ -133,5 +133,18 @@ def loggable_url(url: str) -> str:
     base = urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
     if not parsed.query:
         return base
-    names = sorted({pair.split("=", 1)[0] for pair in parsed.query.split("&") if pair})
-    return f"{base}?<redacted: {', '.join(names)}>"
+    return f"{base}?{redacted_query(parsed.query)}"
+
+
+def redacted_query(query: str) -> str:
+    """``<redacted: a, b>`` for a query string: the parameter names, never a value.
+
+    A part with no ``=`` is a value on its own (``/reset?8f3kTOKEN``, a magic link), so it
+    is counted, not named.
+    """
+    parts = [pair for pair in query.split("&") if pair]
+    names = sorted({pair.split("=", 1)[0] for pair in parts if "=" in pair})
+    bare = sum(1 for pair in parts if "=" not in pair)
+    if bare:
+        names.append(f"{bare} unnamed")
+    return f"<redacted: {', '.join(names)}>"
