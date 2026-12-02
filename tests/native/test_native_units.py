@@ -434,3 +434,60 @@ def test_a_held_profile_is_recognised_from_what_chrome_printed(output, held):
     from lyra_browser.native.launcher import _names_a_held_profile
 
     assert _names_a_held_profile(output) is held
+
+
+# --------------------------------------------------------------------------
+# A page closed while an action retries is page_closed, not the last attempt's reason
+# --------------------------------------------------------------------------
+
+
+def test_a_closed_page_is_recognised_however_chrome_says_it():
+    from lyra_browser.native.locator import _page_gone
+
+    class _Page:
+        _closed = False
+
+    page = _Page()
+    assert _page_gone(
+        page, ProtocolError("DOM.getContentQuads", "Session with given id not found.")
+    )
+    assert not _page_gone(page, ProtocolError("DOM.resolveNode", "No node with given id found"))
+    page._closed = True
+    assert _page_gone(page)
+
+
+async def test_an_action_on_a_page_that_closes_mid_retry_raises_target_closed():
+    from lyra_browser.native.locator import Locator
+
+    class _Page:
+        _closed = False
+
+        def _default_timeout(self) -> float:
+            return 2000.0
+
+        def _release_group(self, _group) -> None:
+            pass
+
+    page = _Page()
+    locator = Locator.__new__(Locator)
+    locator._page = page
+    locator._selector = "#covered"
+    rounds = {"n": 0}
+
+    async def resolve(_group):
+        rounds["n"] += 1
+        if rounds["n"] == 3:
+            page._closed = True  # the popup closes between two attempts
+        return ["el"]
+
+    async def attempt(_element, log):
+        log.append('  - <div id="overlay"></div> intercepts pointer events')
+        from lyra_browser.native.locator import RETRY
+
+        return RETRY
+
+    locator._resolve = resolve
+    with pytest.raises(TargetClosedError):
+        await locator._attempts("Locator.click", 2000, attempt)
+    reason, _hint, _detail = describe_failure(TargetClosedError())
+    assert reason == "page_closed"

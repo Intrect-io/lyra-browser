@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .errors import Error, ProtocolError, timeout_error, with_call_log
+from .errors import Error, ProtocolError, TargetClosedError, timeout_error, with_call_log
 from .evaluate import MAIN, NO_ARG, call_argument, decode_result, is_function
 from .injected import (
     FILE_INPUT_JS,
@@ -71,11 +71,28 @@ class _El:
     object_id: str
 
 
+def _area(quad: list[float]) -> float:
+    """The area of a content quad (x1, y1, ... x4, y4), by the shoelace formula."""
+    xs, ys = quad[0::2], quad[1::2]
+    return abs(sum(xs[i] * ys[(i + 1) % 4] - xs[(i + 1) % 4] * ys[i] for i in range(4))) / 2
+
+
 class _Retry:
     """Returned by an attempt that should be tried again."""
 
 
 RETRY = _Retry()
+
+
+# What Chrome answers a command sent to a page that is closing or closed.
+_GONE = ("session with given id not found", "target closed", "no target with given id")
+
+
+def _page_gone(page: Any, exc: BaseException | None = None) -> bool:
+    """Whether the page went away (closed, or its session ended) under the action."""
+    if getattr(page, "_closed", False):
+        return True
+    return isinstance(exc, ProtocolError) and any(m in exc.reason.lower() for m in _GONE)
 
 
 def _is_detached(exc: BaseException) -> bool:
@@ -336,6 +353,9 @@ class Locator:
             if _is_detached(exc):
                 raise
             return None
+        # The first box with an area, as Playwright picks it: a zero-size fragment (the
+        # trailing space of a wrapped link, say) is no place to click.
+        quads = [q for q in quads if _area(q) > 0.99] or quads
         if not quads:
             return None
         quad = quads[0]
@@ -381,12 +401,18 @@ class Locator:
                     if result is not RETRY:
                         return result
             except ProtocolError as exc:
+                if _page_gone(page, exc):
+                    # Closed mid-call: that is the answer, whatever the earlier
+                    # attempts logged (a covered element's line would read as one).
+                    raise TargetClosedError() from None
                 if not _is_detached(exc):
                     raise Error(with_call_log(api, str(exc), log)) from None
                 page._worlds.clear()
                 _note(log, "  - element was detached from the DOM, retrying")
             finally:
                 page._release_group(group)
+            if _page_gone(page):
+                raise TargetClosedError()
             if loop.time() >= deadline:
                 raise timeout_error(api, timeout_ms, log)
             delay = _RETRY_DELAYS_S[min(round_no, len(_RETRY_DELAYS_S) - 1)]

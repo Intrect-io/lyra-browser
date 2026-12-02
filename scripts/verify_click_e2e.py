@@ -75,6 +75,17 @@ COVERED = """<!doctype html><title>covered</title>
   function hit(id) { document.documentElement.dataset.hits = id; }
 </script>"""
 
+# A link that wraps onto a second line: two boxes, and the centre of the rectangle around
+# both lies on the paragraph between them. The click aims at the first box; the hit test
+# once aimed at that centre and refused the link as covered by its own paragraph
+# (native driver, measured 2026-12-02 on the UAT demo site's "See pricing").
+WRAPPED = """<!doctype html><title>wrapped</title>
+<p style="width:13ch;font:16px/1.5 monospace">abcdefgh <a id="wrap"
+ href="#" onclick="hit('wrap');return false">See y</a> or not at all.</p>
+<script>
+  function hit(id) { document.documentElement.dataset.hits = id; }
+</script>"""
+
 SLOW_SECONDS = 3.0
 
 
@@ -93,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(HOME)
         elif path in ("/covered", "/popup"):
             self._send(COVERED)
+        elif path == "/wrapped":
+            self._send(WRAPPED)
         elif path == "/slow":
             time.sleep(SLOW_SECONDS)
             try:
@@ -248,6 +261,21 @@ async def run_mode(base: str, *, headless: bool) -> None:
             readonly,
         )
         expect(took < 3.5, f"within timeout_ms + 2s (took {took:.1f}s)")
+
+        # -- a link wrapped onto two lines is its own paragraph's, not covered by it --
+        await tools["navigate"](url=base + "wrapped", confirm=True)
+        page = await ctx.session.page()
+        boxes = await page.locator("#wrap").evaluate("e => e.getClientRects().length")
+        expect(boxes >= 2, "the fixture link wraps onto two lines", boxes)
+        middle = await page.locator("#wrap").evaluate(
+            "e => { const r = e.getBoundingClientRect();"
+            " const h = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);"
+            " return h ? h.tagName : ''; }"
+        )
+        expect(middle == "P", "and the centre of its outline is the paragraph's", middle)
+        wrapped = await tools["click"](selector="#wrap", timeout_ms=2000)
+        expect(wrapped.get("status") == "ok", "a wrapped link is clickable", wrapped)
+        expect(await hits(ctx) == ["wrap"], "and the click reached it")
 
         # -- a covered control: answers inside timeout_ms + 2s, clicks nothing ----
         await tools["navigate"](url=base + "covered", confirm=True)
