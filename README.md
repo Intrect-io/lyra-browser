@@ -1600,6 +1600,34 @@ refused by name. `read_page(mode="tree")` matched Playwright's on 75 of 75 eleme
 same in-view order, and its refs reach into same-site and cross-site iframes
 (`python scripts/verify_native_parity_e2e.py`).
 
+**How fast a tree read is.** `native` builds the tree from Chrome's accessibility tree
+(`Accessibility.getFullAXTree`). Each element's box and each link's href come from one
+`DOMSnapshot.captureSnapshot` per frame, sent together with the accessibility tree. It used
+to ask for them one element at a time, which meant thousands of DevTools round trips per
+read on a long page.
+
+`python scripts/measure_tree_latency.py` measures this on loopback pages of cards. Each card
+has a heading, a link, a button and a field, under a bar of 50 links. It reads each page's
+whole tree 7 times on each driver after a warm-up, with both browsers open and the drivers
+taking turns, so host load hits both. Headless, Chrome 157.0.8103.38, 2026-12-02. Before is
+`docs/measurements/tree-latency/before.json` (lyra ba2a2737d050); after is
+`docs/measurements/tree-latency/after.json` (lyra 6bf6cc2f17d1). Median seconds:
+
+| tree elements | before: native / Playwright | after: native / Playwright |
+|---|---|---|
+| 450 | 0.32 / 0.12 (2.60x) | 0.08 / 0.06 (1.33x) |
+| 2,050 | 0.84 / 0.26 (3.26x) | 0.33 / 0.23 (1.49x) |
+| 6,050 | 3.39 / 1.16 (2.94x) | 0.95 / 0.59 (1.61x) |
+
+- **Compare the ratios, not the seconds across runs.** The two runs saw different host
+  load: Playwright's own reads were up to twice as slow in the before run.
+- **The tree a model reads did not change.** On every page, native's tree text hashes the
+  same before and after: the same lines, refs and in-view order.
+- **What is left is mostly Chrome's.** On the 6,050-element page the accessibility tree is a
+  12 MB reply that takes about 0.65 s to arrive, and the DOM snapshot about 0.1 s more.
+- **One box changed, on purpose.** A link that wraps over several lines now has the box of
+  its whole extent, as Playwright gives it. Before, it had the box of its first line only.
+
 The repo's own gates run on it with `LYRA_BROWSER_DRIVER=native python
 scripts/verify_<gate>_e2e.py`, or with `--driver native` where a gate has that flag.
 Measured 2026-10-23 on macOS with Chrome 155: 11 of 13 gates pass in full (1,855 checks),
