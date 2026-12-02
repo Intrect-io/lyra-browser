@@ -1450,7 +1450,9 @@ session is a space in the one browser (`src/lyra_browser/shared.py`).
   A client without dialogs is not handed one, and its calls do not fall back to the
   model's own `confirm`.
 - **Bypass.** Claude Code's bypass field is carried per call: it lifts the dialog
-  for the call that carries it, not for the session or for others.
+  for the call that carries it, not for the session or for others. Each proxy names its
+  client to the server, and the field is offered to, and honoured for, the plugin's
+  sessions only: another client that joins the same shared server cannot set it.
 - **Lifetime.** Each proxy holds a lifeline connection, which the kernel closes
   however the proxy ends. The server exits when none has been held for
   `LYRA_BROWSER_SHARED_IDLE` seconds (60), closing the browser. Starting and
@@ -1602,6 +1604,13 @@ python -m playwright install chromium   # only needed if you have no system Chro
 lyra-browser                            # serve over stdio (the default, what an MCP client spawns)
 # or: lyra-browser --http --port 8765   # serve over HTTP for dev
 ```
+
+`--http` requires `Authorization: Bearer <token>` on every request (`/healthz` aside):
+whoever opens a session drives the logged-in browser and answers its own consent
+prompts, and a TCP port, even on loopback, is open to every local process and user.
+The token is `LYRA_BROWSER_HTTP_TOKEN` (16 characters or more), or one generated at
+start and printed to stderr. `--no-auth` turns it off for a loopback host only
+(`127.0.0.1`, `::1`, `localhost`); any other `--host` refuses to start without a token.
 
 A plain `pip install lyra-browser` installs no Playwright at all: the default driver
 drives the Chrome or Edge already on the machine. Add `[playwright]` only to pin one of
@@ -1891,7 +1900,8 @@ throwaway keyring.
 | `HERMES_HOME` | `~/.hermes` | hermes: data goes to `$HERMES_HOME/browser`. |
 | `LYRA_BROWSER_HEADLESS` | auto | Run without a visible window (see Headless mode). Unset: headless for hermes and remote, and on Linux with no `DISPLAY`/`WAYLAND_DISPLAY` unless a persistent VNC display is up (see below); otherwise a window. |
 | `LYRA_BROWSER_DISPLAY` | unset | X display the window opens on instead of the inherited one, e.g. `:98`. Unset: the persistent VNC display that `lyra-browser vnc install` keeps up, for `generic` and `claude-code` on a Linux host with no display of its own, while its X socket exists. |
-| `LYRA_BROWSER_VNC_DIR` | `~/.config/lyra-browser/vnc` | Where `vnc install` keeps its sidecar (`vnc.json`) and password file. Host-wide, not per client. |
+| `LYRA_BROWSER_VNC_DIR` | `~/.config/lyra-browser/vnc` | Where `vnc install` keeps its sidecar (`vnc.json`), password file and X cookie (`Xauthority`). Host-wide, not per client. |
+| `LYRA_BROWSER_HTTP_TOKEN` | generated | The bearer token `--http` requires (16+ characters). Unset: one is generated at start and printed to stderr. `--no-auth` (loopback only) serves without one. |
 | `LYRA_BROWSER_VIEWPORT` | `1280x800` | `WIDTHxHEIGHT` of the page (`390x844` for a phone layout). Headless uses it as the emulated viewport; headful as the window size. Anything unreadable falls back to the default. |
 | `LYRA_BROWSER_PROXY` | unset | Route the browser through a proxy, e.g. `socks5://100.x.y.z:1080`. For UAT runs that must not share the operator's egress IP, since per-IP rate limits, quotas and IP-based analytics exclusion all key on it. Unset means a direct connection. |
 | `LYRA_BROWSER_REQUIRE_APPROVAL` | `true` | Ask before risky actions. `false` sets the consent channel to `off`. |
@@ -1974,20 +1984,29 @@ lyra-browser vnc uninstall                        # stop, remove the units, keep
 ```
 
 `install` writes two systemd user units — `lyra-xvfb.service` (`Xvfb :98
--nolisten tcp`) and `lyra-x11vnc.service`, bound to it, waiting for its X socket
+-nolisten tcp -auth <vnc dir>/Xauthority`) and `lyra-x11vnc.service`, bound to it, waiting for its X socket
 before it starts, and restarted with it — enables and starts them, and records
 display, port and listen address in `~/.config/lyra-browser/vnc/vnc.json`. The
 password is generated once (8 characters, the most VNC authentication uses), shown
 once, and kept at mode 0600 in `passwd` next to it; re-running `install` with other
 flags keeps it. x11vnc reads it with `-passwdfile read:`, so it is never on a command
-line and a reset applies to the next viewer without a restart. Without lingering
+line and a reset applies to the next viewer without a restart. Each install also writes
+an X cookie (`Xauthority`, 0600): the display admits only its holders (x11vnc and the
+browser lyra opens there), so no other local process can read or drive the window
+without the VNC password. x11vnc listens on the address asked for and no other:
+`-listen` covers IPv4 only, so an IPv4 address comes with `-noipv6` (a Debian build
+would otherwise also listen on every IPv6 interface), and an IPv6 one is bound with
+`-listen6` and `-noipv4`. An install made before 2026-12-02 runs without the cookie and
+may listen on `[::]`; run `lyra-browser vnc install` again to rewrite the units. Without lingering
 (`loginctl enable-linger $USER`) the units stop when you log out; `install` warns.
 
 The server never starts or stops these units. A `generic` or `claude-code` server
 with no display of its own opens its window there whenever the X socket exists —
 headful, `attended=true` — and `open_browser` answers with `watch: {"vnc":
 "<listen>:<port>", "display": ":98"}` and a note for the agent to give the user that
-address. The password never reaches the model. Each launch judges the display again:
+address. The password never reaches the model. The display counts only while its X
+socket belongs to this user: one another user started on the same number while lyra's
+was down is not lyra's, and is not opened. Each launch judges the display again:
 if the X server is gone, the session opens headless and `open_browser` adds
 `display_lost`. Hermes and `remote` stay headless, and an inherited `DISPLAY` (a
 desktop someone is looking at) always wins.

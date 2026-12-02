@@ -145,7 +145,12 @@ README's Spaces section.
   - Each session's two consent forms reached its own hook.
 
 Without the plugin, `LYRA_BROWSER_SPACES=1 lyra-browser --http` serves several HTTP
-clients the same way.
+clients the same way (with a bearer token: see the README's `--http`).
+
+The shared server may be joined by other clients of the same user (a `lyra-browser
+--shared` under Codex, say). Bypass mode is read per session: each proxy names its client
+to the server, and only the plugin's sessions are offered `consent_override` or have it
+honoured. Another client's session asks as usual, whatever its model passes.
 
 ## What a session looks like
 

@@ -89,7 +89,10 @@ to the server, so settings change without rebuilding the image. In
 }
 ```
 
-`LYRA_MCP_TOKEN` is not forwarded; it stays in the Worker.
+`LYRA_MCP_TOKEN` also reaches the container, as `LYRA_BROWSER_HTTP_TOKEN`: `lyra-browser --http`
+requires a bearer token of its own, and the Worker forwards the caller's `Authorization`
+header, so the one secret guards both hops (`/healthz`, the platform's ping, is the only
+open path).
 
 **Consent.** The default channel is `auto`: a client that supports MCP elicitation
 is asked; one that does not falls back to the model passing `confirm=true`. That
