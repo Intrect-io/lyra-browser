@@ -7,9 +7,12 @@ the run's recorder; the browser is not involved. None of them spends a step.
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastmcp import FastMCP
 
 from ..context import ServerContext
+from ..origin import parse_origin
 from ..uat.asserts import evaluate_once
 from ..uat.recorder import RunRecorder
 
@@ -24,6 +27,29 @@ def _choice(value: str, allowed: tuple[str, ...], field: str) -> dict | None:
     if value in allowed:
         return None
     return {"status": "error", "reason": f"{field} must be one of {list(allowed)}", "given": value}
+
+
+# The origin of the frame the element lives in. Evaluated in that frame (where the
+# locator resolved it), and read through names its scripts cannot redefine: ``document``
+# on the window, ``location`` on the document and ``origin`` on the location are all
+# [LegacyUnforgeable] (own, non-configurable), and a global ``let document`` cannot shadow
+# a non-configurable global. ``el.ownerDocument`` would not do: it is an ordinary
+# accessor the frame can redefine. The element must belong to that document, too, which
+# ``contains`` (a plain method, so only a guard against a moved node) is asked; an
+# about:srcdoc or sandboxed frame answers "null", which matches no credential.
+_FIELD_ORIGIN_JS = (
+    "el => (Node.prototype.contains.call(document, el) ? document.location.origin : '')"
+)
+
+
+async def _field_origin(page: Any, selector: str) -> str:
+    """Where the field ``selector`` names lives, as ``scheme://host[:port]``; "" if unknown."""
+    try:
+        raw = await page.locator(selector).first.evaluate(_FIELD_ORIGIN_JS)
+    except Exception:  # noqa: BLE001 - not found, detached, a frame gone: unknown
+        return ""
+    origin = parse_origin(raw if isinstance(raw, str) else "")
+    return "" if origin.is_opaque else origin.describe()
 
 
 def register(mcp: FastMCP, ctx: ServerContext, recorder: RunRecorder) -> None:
@@ -177,6 +203,25 @@ def register_credentials(mcp: FastMCP, ctx: ServerContext, store, typer: dict) -
                 "page_origin": here,
                 "credential_origin": cred.origin,
                 "hint": "Only type a credential on its own site. Navigate there first.",
+            }
+        # The top page is not enough: a field can live in an iframe of another site (an ad,
+        # a widget, embedded content), and typing there hands the password to that site.
+        field_origin = await _field_origin(page, selector)
+        if field_origin != cred.origin:
+            ctx.audit.record(
+                "fill_credential",
+                {"name": name, "field": field, "selector": selector},
+                status="wrong_origin",
+            )
+            return {
+                "status": "wrong_origin",
+                "credential": name,
+                "field": field,
+                "page_origin": here,
+                "field_origin": field_origin or "(unknown)",
+                "credential_origin": cred.origin,
+                "hint": "That field is not on the credential's own site (it is in a frame of "
+                "another site, or could not be found). Nothing was typed.",
             }
         result = await typer["type_text"](
             selector=selector, value=value, submit=submit, reason=reason, confirm=confirm

@@ -41,6 +41,7 @@ from lyra_browser.tools.forms import (
     _SYNC_EDITOR_JS,
 )
 from lyra_browser.tools.interaction import _SCROLL_STATE_JS, _SCROLL_TO_JS
+from lyra_browser.tools.uat import _FIELD_ORIGIN_JS
 
 # A 2x3 PNG: signature + IHDR only, enough for png_size() and a file on disk.
 FAKE_PNG = (
@@ -89,6 +90,12 @@ class FakeLocator:
     async def evaluate(self, expression: str, arg: Any = None) -> Any:
         # Only _looks_like_submit uses this: "is this a bare <button> in a form?"
         self._page.calls.append(("evaluate", self._selector, expression, arg))
+        if expression == _FIELD_ORIGIN_JS:
+            # The document the field lives in: the page's own, unless a test put it in a
+            # frame of another site.
+            return self._page.field_origins.get(
+                self._selector, parse_origin(self._page.url).describe()
+            )
         if expression == _IS_FRAME_JS:
             return self._selector in self._page.frames
         if expression == _SET_HTML_JS:
@@ -230,7 +237,15 @@ class FakeBrowserContext:
 
     def __init__(self) -> None:
         self.cdp_calls: list[tuple[str, dict]] = []
-        self.cdp_answers: dict[str, Any] = {}
+        # evaluate_readonly asks its barrier whether a result holds a secret: by default it
+        # does not (a test about a leak answers True).
+        self.cdp_answers: dict[str, Any] = {
+            "Runtime.callFunctionOn": lambda params: (
+                {"result": {"type": "boolean", "value": False}}
+                if "leaks" in params.get("functionDeclaration", "")
+                else {}
+            )
+        }
         self.granted: list[list[str]] = []
         self.cookie_jar: list[dict] = [
             {
@@ -383,6 +398,8 @@ class FakePage:
         self.png = FAKE_PNG
         # How many captures fail with Chrome's "no frame yet" before one works.
         self.frames_missing = 0
+        # selector -> the origin of the document that field lives in (default: the page's).
+        self.field_origins: dict[str, str] = {}
         self.keyboard = FakeKeyboard(self)
         self.mouse = FakeMouse(self)
         # The document's scroll geometry. ``scroll_locked`` is a page whose

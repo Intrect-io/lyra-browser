@@ -254,6 +254,22 @@ async def test_a01_a_popup_is_judged_as_its_opener(stack, client):
     assert await _judge(guard, own) == ["continue"], "moving around the site it is on"
 
 
+async def test_a01_an_unconstrained_lease_still_answers_from_a_blank_tab(stack, client):
+    """Only grants *bound* to an opaque page are one action's. A lease with no initiator
+    (an operator's, or the one arriving on a site implies) answers from anywhere, as it
+    always has: the next blank tab is not asked again."""
+    broker, guard, store, _ = stack()
+    person = client("decline")
+    store.grant("default", BANK, Capability.NAVIGATE)  # initiator None
+
+    decision = await broker.request(
+        action="navigate", origin=BANK, capability=Capability.NAVIGATE, initiator=BLANK
+    )
+
+    assert decision.allowed and decision.channel == "grant" and person.prompts == []
+    assert await _judge(guard, _Nav("https://bank.example/", "about:blank")) == ["continue"]
+
+
 async def test_a01_a_trusted_site_is_still_reached_from_a_blank_tab_without_a_prompt(stack, client):
     broker, guard, _, _ = stack(trusted=("bank.example",))
     person = client("decline")

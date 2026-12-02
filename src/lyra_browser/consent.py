@@ -206,17 +206,14 @@ class ConsentBroker:
                 Decision(False, "denied", f"origin is on denied_origins (matched {denied_entry})"),
                 subject=subject,
             )
-        # Two different questions. ``lease_scope``: could the trusted list's lease hold
-        # this scope at all (the destination and capability alone)? ``reusable``: may a
-        # live grant answer it -- never when the action starts from an opaque page, whose
-        # grants end with the one action that bought them (``Grant.action_scoped``).
         # A one-shot scope belongs to the action that bought it and can never
         # answer a later one. Reading it as "already approved" turned a single
         # approved submission into an unlimited licence: nothing spends the
         # grant until the request goes out, so every call in between was waved
-        # through on someone else's yes.
-        lease_scope = not self._store.is_one_shot(origin, capability)
-        reusable = lease_scope and not self._store.is_one_shot(origin, capability, initiator)
+        # through on someone else's yes. Which live grant may answer from an opaque
+        # page (a blank tab) is ``Grant.covers``'s to say: an unconstrained lease does,
+        # one bound to another blank page does not (audit A01).
+        reusable = not self._store.is_one_shot(origin, capability)
         if reusable and self._store.check(session, origin, capability, initiator):
             # Check, never consume. Spending is the enforcement layer's job, at
             # the moment the request actually goes out; consuming here too would
@@ -231,7 +228,7 @@ class ConsentBroker:
                 subject=subject,
             )
 
-        trusted = self._trusted_entry(origin, capability, lease_scope)
+        trusted = self._trusted_entry(origin, capability, reusable)
         if trusted is not None:
             # A real grant, not just a yes: the enforcement layer reads only the
             # permission store, and it must find here what an approval would have
