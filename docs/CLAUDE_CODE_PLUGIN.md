@@ -176,7 +176,10 @@ copied into the plugin cache) is likewise not yet exercised; only
   first holds the profile lock. A second server gets a private instance profile
   without logins, and `open_browser` reports `profile: "instance"`. Close the
   browser in one session to hand it to the other, or let it idle out (15 minutes
-  by default). With **Share one browser between sessions** on, both use the one
+  by default). Idle means quiet: no call in flight and no window handed to you (a
+  takeover or an `ask_user_to_do` step), counted from the end of the last call. So a
+  session waiting while you sign in is never closed under you
+  (`scripts/verify_idle_e2e.py`, 2026-12-02). With **Share one browser between sessions** on, both use the one
   browser, each in its own space ([Several sessions](#several-sessions-one-browser)).
 - **Server instructions.** Claude Code shows a server's instructions to the
   model only up to 4,096 characters. lyra's fit under that for every client

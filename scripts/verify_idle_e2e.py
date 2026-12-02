@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Idle means quiet: a session with a call in flight is never let go, against a real browser.
+"""Idle means quiet: a session that is busy, or whose window is with the person, is never let
+go, against a real browser.
 
 A holder (spaces off) or a space (spaces on) quiet for ``owner_idle_timeout_s`` is let go
 on another session's next call, its tabs closed. Quiet is counted from the end of its last
@@ -12,6 +13,13 @@ only later), while session B calls in the middle:
   been quiet past the timeout, B's next call lets A go, as before.
 - spaces off: B is refused with ``session_conflict`` while A's call runs, and A keeps the
   browser. Once A has been quiet past the timeout, B is admitted.
+
+Headful also (``--headful-only``, under xvfb), with the window handed to the person instead
+of a long call: A calls ``request_takeover``, or ``ask_user_to_do``, and goes quiet past the
+timeout. The same holds: B's calls do not let A go (spaces on), or are refused (spaces off),
+and A's takeover or turn is still the person's. After A takes the window back
+(``resume_after_takeover``, or its next acting call) and is quiet past the timeout, A is let
+go. Headless, those tools answer ``unattended`` and hand nothing over, so they run headful only.
 
 Two real streamable-HTTP MCP clients on one in-process server, loopback sites only,
 a temporary profile; not part of the unit suite.
@@ -156,19 +164,60 @@ async def _stop(ctx, server, tmp) -> None:
     tmp.cleanup()
 
 
-async def _long_call(a, home: str) -> asyncio.Task:
-    """A loads the late page, then waits for READY: a call longer than the timeout."""
-    went = await _call(a, "navigate", url=f"{home}late", confirm=True)
-    expect(went.get("status") == "ok", "A loads the page that writes READY late", went)
-    task = asyncio.create_task(_call(a, "wait_for", text="READY", timeout_ms=30000))
-    await asyncio.sleep(0.2)  # let the call reach the server before the clock starts
-    return task
+class Hold:
+    """What keeps A from being idle while B calls, and how A lets go of it.
+
+    ``call``: a call that outlasts the timeout (``wait_for`` a text the page writes late).
+    ``takeover``: A hands the window to the person (``request_takeover``) and goes quiet.
+    ``ask``: A asks the person to do a step (``ask_user_to_do``) and goes quiet.
+    The last two need a window, so they run headful only.
+    """
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        self._task: asyncio.Task | None = None
+
+    async def start(self, a, home: str) -> None:
+        went = await _call(a, "navigate", url=f"{home}late", confirm=True)
+        expect(went.get("status") == "ok", "A loads the page that writes READY late", went)
+        if self.kind == "call":
+            self._task = asyncio.create_task(_call(a, "wait_for", text="READY", timeout_ms=30000))
+            await asyncio.sleep(0.2)  # let the call reach the server before the clock starts
+        elif self.kind == "takeover":
+            taken = await _call(a, "request_takeover", reason="the person signs in")
+            expect(taken.get("status") == "takeover_active", "A hands the window over", taken)
+        else:
+            asked = await _call(a, "ask_user_to_do", instruction="Sign in, please.")
+            expect(asked.get("status") == "awaiting_user", "A asks the person a step", asked)
+
+    def still_holding(self) -> bool:
+        return self._task is None or not self._task.done()
+
+    async def end(self, a, home: str) -> None:
+        if self.kind == "call":
+            done = await self._task
+            expect(done.get("status") == "ok", "A's long call answers ok", done)
+        elif self.kind == "takeover":
+            back = await _call(a, "resume_after_takeover", reason="the person is done")
+            expect(back.get("status") == "ok", "A takes the window back", back)
+        else:
+            back = await _call(a, "navigate", url=home, confirm=True)
+            expect(back.get("status") == "ok", "A's next acting call takes it back", back)
 
 
-async def _spaces_on(home: str, *, headless: bool) -> None:
+def _label(hold: Hold) -> str:
+    return {
+        "call": "a call in flight",
+        "takeover": "a takeover",
+        "ask": "an ask_user_to_do turn",
+    }[hold.kind]
+
+
+async def _spaces_on(home: str, hold: Hold, *, headless: bool) -> None:
     tmp = tempfile.TemporaryDirectory(prefix="lyra-idle-on-", ignore_cleanup_errors=True)
     ctx, server, url = await _start_server(Path(tmp.name), spaces=True, headless=headless)
     a, b = _clients(url)
+    what = _label(hold)
     try:
         async with a, b:
             for name, client in (("A", a), ("B", b)):
@@ -180,20 +229,23 @@ async def _spaces_on(home: str, *, headless: bool) -> None:
             b_key = b.transport.get_session_id()
             expect(a_key != b_key and ctx.spaces.get(a_key), "A and B are two spaces")
 
-            waiting = await _long_call(a, home)
+            await hold.start(a, home)
             await asyncio.sleep(B_AFTER_S)
-            expect(not waiting.done(), "A's wait is still running past the timeout")
+            expect(hold.still_holding(), f"{what}: still holding past the timeout")
             seen = await _call(b, "get_url")
             expect(seen.get("title") == "home", "B calls meanwhile and is served", seen)
             a_space = ctx.spaces.get(a_key)
-            expect(a_space is not None, "B's call did not let A's busy space go")
+            expect(a_space is not None, f"B's call did not let A go: {what} is not idle")
             expect(bool(a_space.live_pages()), "A's tab is still open")
-            expect(not _timed_out(ctx), "and nobody was audited as timed out", _timed_out(ctx))
-            done = await waiting
-            expect(done.get("status") == "ok", "A's long call answers ok", done)
+            if hold.kind == "takeover":
+                expect(a_space.collab.takeover, "and the takeover is still the person's")
+            if hold.kind == "ask":
+                expect(a_space.collab.user_turn, "and the turn is still the person's")
+            expect(not _timed_out(ctx), "nobody was audited as timed out", _timed_out(ctx))
+            await hold.end(a, home)
             expect(ctx.spaces.get(a_key) is a_space, "in the same space it started in")
 
-            # Quiet now: counted from the end of that call.
+            # Quiet now: counted from the end of the call that let go.
             await asyncio.sleep(IDLE_S + 1.5)
             await _call(b, "get_url")
             expect(ctx.spaces.get(a_key) is None, "quiet past the timeout, A is let go")
@@ -204,10 +256,11 @@ async def _spaces_on(home: str, *, headless: bool) -> None:
         await _stop(ctx, server, tmp)
 
 
-async def _spaces_off(home: str, *, headless: bool) -> None:
+async def _spaces_off(home: str, hold: Hold, *, headless: bool) -> None:
     tmp = tempfile.TemporaryDirectory(prefix="lyra-idle-off-", ignore_cleanup_errors=True)
     ctx, server, url = await _start_server(Path(tmp.name), spaces=False, headless=headless)
     a, b = _clients(url)
+    what = _label(hold)
     try:
         async with a, b:
             opened = await _call(a, "open_browser")
@@ -216,19 +269,18 @@ async def _spaces_off(home: str, *, headless: bool) -> None:
             b_key = b.transport.get_session_id()
             expect(ctx.owner_session == a_key, "A holds it")
 
-            waiting = await _long_call(a, home)
+            await hold.start(a, home)
             await asyncio.sleep(B_AFTER_S)
-            expect(not waiting.done(), "A's wait is still running past the timeout")
+            expect(hold.still_holding(), f"{what}: still holding past the timeout")
             refused = await _call(b, "navigate", url=home, confirm=True)
             expect(
                 refused.get("status") == "session_conflict",
-                "B is refused while A's call runs: a working holder is not idle",
+                f"B is refused: a holder with {what} is not idle",
                 refused,
             )
             expect(ctx.owner_session == a_key, "A still holds the browser")
-            expect(not _timed_out(ctx), "and nobody was audited as timed out", _timed_out(ctx))
-            done = await waiting
-            expect(done.get("status") == "ok", "A's long call answers ok", done)
+            expect(not _timed_out(ctx), "nobody was audited as timed out", _timed_out(ctx))
+            await hold.end(a, home)
 
             await asyncio.sleep(IDLE_S + 1.5)
             admitted = await _call(b, "navigate", url=home, confirm=True)
@@ -250,9 +302,13 @@ async def async_main(headless_only: bool, headful_only: bool) -> None:
             if (headless and headful_only) or (not headless and headless_only):
                 continue
             mode = "headless" if headless else "headful"
-            print(f"\n[idle {mode}] driver={driver} timeout={IDLE_S}s")
-            await _spaces_on(home, headless=headless)
-            await _spaces_off(home, headless=headless)
+            # The hand-offs need a window: headless, the collaboration tools answer
+            # `unattended` and hand nothing over.
+            kinds = ("call",) if headless else ("call", "takeover", "ask")
+            for kind in kinds:
+                print(f"\n[idle {mode}, {kind}] driver={driver} timeout={IDLE_S}s")
+                await _spaces_on(home, Hold(kind), headless=headless)
+                await _spaces_off(home, Hold(kind), headless=headless)
     finally:
         srv.shutdown()
         srv.server_close()

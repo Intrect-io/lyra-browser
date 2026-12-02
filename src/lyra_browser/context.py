@@ -191,8 +191,9 @@ def _conflict(ctx: ServerContext) -> dict:
         "hint": (
             "One browser is driven by one session at a time — approvals cannot be "
             "kept apart otherwise. The browser is handed on when the holder closes "
-            f"it, or after {ctx.config.owner_idle_timeout_s:.0f}s without a call — and "
-            "the window closes with it. Or run a second server with its own data dir."
+            f"it, or once it has been quiet for {ctx.config.owner_idle_timeout_s:.0f}s "
+            "(no call running, no window with the person) — and the window closes with "
+            "it. Or run a second server with its own data dir."
         ),
     }
 
@@ -289,6 +290,16 @@ async def claim_session(ctx: ServerContext, *, claim: bool = True) -> dict | Non
         return await _claim_locked(ctx, claim=claim)
 
 
+def _with_the_person(space: Space) -> bool:
+    """Whether the space's window is the person's right now: a takeover not yet handed
+    back, or an ``ask_user_to_do`` turn the agent has not taken back. The agent waits
+    without calling then, often for minutes (a sign-in, a 2FA code), and the person is
+    working in the window: that is not a session that went away, so it is never let go
+    for idleness. Its quiet time starts again when the call that takes the window back
+    ends."""
+    return bool(space.collab.takeover or space.collab.user_turn)
+
+
 async def _claim_space(ctx: ServerContext) -> None:
     """Spaces on: every session gets its own space, made on its first call — reading
     included, which needs a tab of its own to read. Never a conflict.
@@ -307,7 +318,11 @@ async def _claim_space(ctx: ServerContext) -> None:
         # A space part-way through a long call (a slow page, a consent dialog nobody has
         # answered yet) is working, not gone.
         idle_for = ctx.activity.quiet_for(other.key, other.seen_at, now)
-        if other is not space and idle_for > ctx.config.owner_idle_timeout_s:
+        if (
+            other is not space
+            and idle_for > ctx.config.owner_idle_timeout_s
+            and not _with_the_person(other)
+        ):
             ctx.audit.record(
                 "session",
                 {"holder": other.tag, "idle_s": round(idle_for)},
@@ -339,6 +354,7 @@ async def _claim_locked(ctx: ServerContext, *, claim: bool) -> dict | None:
         ctx.owner_session is not None
         and ctx.owner_session != key
         and idle_for > ctx.config.owner_idle_timeout_s
+        and not _with_the_person(ctx.spaces.holder)
     ):
         # A holder that stops calling never gets to release: an HTTP client can
         # crash or drop with its window open, and closing is owner-only. Without

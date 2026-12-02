@@ -1160,6 +1160,24 @@ a running browser would leave the previous holder's document loaded and still
 able to start navigations, which the guard would then judge, and charge, against
 whoever now holds the session.
 
+**What "quiet" means.** Quiet is measured from the end of the session's last call, and
+only while it has no call in flight and its window is not with the person:
+- A call that outlasts the timeout is working, not gone. That covers a slow page, a long
+  `wait_for`, or a consent dialog the person has not answered yet.
+- A window handed to the person is theirs for as long as they take: a `request_takeover`
+  not yet resumed, or an `ask_user_to_do` turn the agent has not taken back. Its session
+  is never let go meanwhile. Its quiet time starts again when the call that takes the
+  window back ends.
+- This holds with spaces off (the holder) and on (each space).
+
+`scripts/verify_idle_e2e.py` proves it with a 3 s timeout and two streamable-HTTP
+clients, on both drivers. The long-call case runs headless and headful, and the takeover
+and `ask_user_to_do` cases run headful under xvfb. While A is busy or handed over, B's
+calls do not let A go, and nothing is audited as `owner_timed_out`. Once A is quiet past
+the timeout, A is let go as before (2026-12-02, Chrome 157.0.8103.38). Before this, quiet
+counted from the start of the last call, so a call in flight or a window with the person
+could be closed mid-way.
+
 That is the default. With `LYRA_BROWSER_SPACES=1` the server serves several sessions at
 once instead, each in a space of its own; see
 [Spaces](#spaces-several-sessions-one-browser-lyra_browser_spaces).
@@ -1274,7 +1292,9 @@ first call. Off by default: it is opt-in while real use measures it.
   caller's current tab.
 - **Ending.** `close_browser` closes the caller's tabs and drops its grants; a space idle
   past `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` is let go the same way on another session's
-  next call. The browser itself closes only when nobody else has a tab.
+  next call. Idle means no call in flight and no window with the person, counted from
+  the end of its last call (see What "quiet" means, under Permissions). The browser itself
+  closes only when nobody else has a tab.
 - **The console and network log.** Each entry belongs to the space whose tab it came
   from. A popup's first requests, recorded before the popup is adopted, are attributed
   when they are first read. A space reads its own entries only. Another space's request
@@ -1787,7 +1807,7 @@ throwaway keyring.
 | `LYRA_BROWSER_SHARED` | off | On (or `lyra-browser --shared`): a stdio server becomes a proxy to one per-user server (spaces on) that every session of the same data dir shares, started if absent. See Spaces, "Several stdio sessions". |
 | `LYRA_BROWSER_SHARED_IDLE` | `60` | Seconds the shared server stays up after its last session has gone. |
 | `LYRA_BROWSER_SPACES` | off | On: serve several MCP sessions at once, each in its own space (tabs, grants, hand-off, window) of the one browser; takes the `cdp` guard. See Spaces. |
-| `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` | `900` | Seconds a session may hold the browser without using it. Handing it on closes the window. |
+| `LYRA_BROWSER_OWNER_IDLE_TIMEOUT` | `900` | Seconds a session may hold the browser quiet: no call in flight and no window with the person (a takeover or an `ask_user_to_do` turn), counted from the end of its last call. Handing it on closes the window. |
 | `LYRA_BROWSER_CAPTURE_DIR` | — | Where `screenshot`/`read_image` write PNGs. Default: hermes `$HERMES_HOME/cache/browser` (where Hermes' vision may read), else `<data_dir>/captures`. |
 | `LYRA_BROWSER_CAPTURE_KEEP` | `200` | Captures kept on disk; oldest are deleted first. `0` keeps all. |
 | `LYRA_BROWSER_CAPTURE_MAX_EDGE` | `1568` | Captures longer than this on either edge are downscaled; `scale` in the reply says by how much. `0` keeps full size. |
