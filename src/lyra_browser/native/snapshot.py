@@ -28,6 +28,8 @@ shadow root, Korean text and a 300-button list.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import gc
 import json
 from typing import TYPE_CHECKING
 
@@ -68,10 +70,20 @@ def _prop(node: dict, name: str):
     return None
 
 
+_STATE_NAMES = frozenset(_STATES)
+
+
 def _states(node: dict) -> list[str]:
+    # One pass over the properties (a long page has thousands of printed nodes); the first
+    # property of a name wins, as in _prop.
+    found: dict[str, object] = {}
+    for prop in node.get("properties", ()):
+        name = prop.get("name")
+        if name in _STATE_NAMES and name not in found:
+            found[name] = (prop.get("value") or {}).get("value")
     out = []
     for state in _STATES:
-        value = _prop(node, state)
+        value = found.get(state)
         if value is None or value is False or value == "false":
             continue
         out.append(state if value is True or value == "true" else f"{state}={value}")
@@ -85,12 +97,17 @@ class _Builder:
         self._boxes = boxes
         self._depth = depth
         self.table: dict[str, tuple[str, int]] = {}
+        # One DOM snapshot per session per read: a session's same-process child frames
+        # are documents of the same snapshot (see _layout).
+        self._layouts: dict[str, asyncio.Future] = {}
 
     async def frame(
         self, frame: FrameRef, root_backend: int | None, prefix: str, indent: int
     ) -> list[str]:
         page = self._page
         params = {} if page._frame_map.is_out_of_process(frame.id) else {"frameId": frame.id}
+        # The layout snapshot goes out with the accessibility tree, not after it.
+        layout = self._layout_of(frame.session)
         try:
             nodes = (await page._send_on(frame.session, "Accessibility.getFullAXTree", params)).get(
                 "nodes", []
@@ -109,32 +126,50 @@ class _Builder:
         # Pass 1: which nodes print, at which depth.
         printed: list[tuple[dict, str, int]] = []
 
-        def walk(node: dict, depth: int) -> None:
+        # Depth first, in document order, without recursion (a long page nests deep).
+        limit = self._depth
+        stack: list[tuple[dict, int]] = [(root, indent)]
+        while stack:
+            node, depth = stack.pop()
             role = node.get("role", {}).get("value", "")
             mapped = _ROLE_MAP.get(role, role)
             below = depth
             if not node.get("ignored") and mapped:
                 printed.append((node, mapped, depth))
                 below = depth + 1
-            if mapped == "iframe" or (self._depth is not None and below - indent > self._depth):
-                return
-            for child_id in node.get("childIds", ()):
-                child = by_id.get(child_id)
-                if child is not None:
-                    walk(child, below)
+            if mapped == "iframe" or (limit is not None and below - indent > limit):
+                continue
+            children = [by_id.get(child_id) for child_id in node.get("childIds", ())]
+            stack.extend((child, below) for child in reversed(children) if child is not None)
 
-        walk(root, indent)
-
-        # Pass 2: boxes (one round, concurrently) and the frames iframes own.
-        origin = await page._frame_map.frame_origin(frame)
-        boxed = [n for n, role, _d in printed if role not in _NO_REF and n.get("backendDOMNodeId")]
+        # Pass 2: boxes and hrefs, from the layout snapshot when there is one.
+        boxed = [(n, r) for n, r, _d in printed if r not in _NO_REF and n.get("backendDOMNodeId")]
         links = [n for n, role, _d in printed if role == "link" and n.get("backendDOMNodeId")]
-        quads, hrefs = await asyncio.gather(
-            asyncio.gather(*(self._box(frame, n["backendDOMNodeId"], origin) for n in boxed)),
-            asyncio.gather(*(self._href(frame, n["backendDOMNodeId"]) for n in links)),
-        )
-        box_of = {id(n): q for n, q in zip(boxed, quads, strict=True)}
-        href_of = {id(n): h for n, h in zip(links, hrefs, strict=True)}
+        doc = _Document.of(await layout, frame.id)
+        if doc is None:
+            box_of, href_of = await self._per_node(frame, [n for n, _r in boxed], links)
+        else:
+            box_of, href_of = {}, {}
+            ask_boxes: list[dict] = []
+            for node, role in boxed:
+                backend = node["backendDOMNodeId"]
+                if doc.has(backend):
+                    box_of[id(node)] = doc.box(backend)
+                elif role == "generic":
+                    # A user-agent shadow node (a text field's inner editor): the snapshot
+                    # leaves those out. Nothing lists a generic; it takes its host's box so
+                    # it keeps the ref it always had, and the refs after it keep theirs.
+                    box_of[id(node)] = _host_box(node, by_id, doc)
+                else:
+                    ask_boxes.append(node)  # a control inside one (a video's buttons, say)
+            ask_links = [n for n in links if not doc.has(n["backendDOMNodeId"])]
+            for node in links:
+                if doc.has(node["backendDOMNodeId"]):
+                    href_of[id(node)] = doc.attribute(node["backendDOMNodeId"], "href")
+            if ask_boxes or ask_links:
+                more_boxes, more_hrefs = await self._per_node(frame, ask_boxes, ask_links)
+                box_of.update(more_boxes)
+                href_of.update(more_hrefs)
 
         lines: list[str] = []
         for node, role, depth in printed:
@@ -160,6 +195,36 @@ class _Builder:
             if role == "iframe" and backend:
                 lines.extend(await self._child_frame(frame, backend, depth + 1))
         return lines
+
+    def _layout_of(self, session: str) -> asyncio.Future:
+        """The session's layout snapshot, requested once per read."""
+        if session not in self._layouts:
+            self._layouts[session] = asyncio.ensure_future(self._capture(session))
+        return self._layouts[session]
+
+    async def _capture(self, session: str) -> dict | None:
+        """``DOMSnapshot.captureSnapshot``: every rendered node's layout box and every
+        element's attributes, for each document of the session, in one round trip."""
+        try:
+            return await self._page._send_on(
+                session, "DOMSnapshot.captureSnapshot", {"computedStyles": []}
+            )
+        except ProtocolError:
+            return None
+
+    async def _per_node(
+        self, frame: FrameRef, boxed: list[dict], links: list[dict]
+    ) -> tuple[dict[int, tuple[float, float, float, float] | None], dict[int, str | None]]:
+        """Boxes and hrefs one DevTools call per node: the way when no snapshot came back."""
+        origin = await self._page._frame_map.frame_origin(frame)
+        quads, hrefs = await asyncio.gather(
+            asyncio.gather(*(self._box(frame, n["backendDOMNodeId"], origin) for n in boxed)),
+            asyncio.gather(*(self._href(frame, n["backendDOMNodeId"]) for n in links)),
+        )
+        return (
+            {id(n): q for n, q in zip(boxed, quads, strict=True)},
+            {id(n): h for n, h in zip(links, hrefs, strict=True)},
+        )
 
     async def _child_frame(self, frame: FrameRef, backend: int, indent: int) -> list[str]:
         page = self._page
@@ -213,6 +278,102 @@ class _Builder:
         return x - origin[0], y - origin[1], width, height
 
 
+def _host_box(node: dict, by_id: dict, doc: _Document) -> tuple[float, float, float, float] | None:
+    """The box of the nearest accessibility ancestor the layout snapshot has."""
+    seen = 0
+    parent = by_id.get(node.get("parentId"))
+    while parent is not None and seen < 64:
+        backend = parent.get("backendDOMNodeId")
+        if backend is not None and doc.has(backend):
+            return doc.box(backend)
+        parent = by_id.get(parent.get("parentId"))
+        seen += 1
+    return None
+
+
+class _Document:
+    """One document of a ``DOMSnapshot.captureSnapshot`` reply, looked up by backend id."""
+
+    def __init__(self, doc: dict, strings: list[str]) -> None:
+        self._strings = strings
+        nodes = doc.get("nodes") or {}
+        self._index = {b: i for i, b in enumerate(nodes.get("backendNodeId") or ())}
+        self._attributes = nodes.get("attributes") or []
+        self._scroll = (float(doc.get("scrollOffsetX") or 0), float(doc.get("scrollOffsetY") or 0))
+        layout = doc.get("layout") or {}
+        self._bounds: dict[int, list[float]] = {}
+        indexes, rects = layout.get("nodeIndex") or (), layout.get("bounds") or ()
+        for node, bounds in zip(indexes, rects, strict=False):
+            # A node's first layout object is its own box; later ones are its fragments.
+            self._bounds.setdefault(node, bounds)
+
+    @classmethod
+    def of(cls, snapshot: dict | None, frame_id: str) -> _Document | None:
+        if not snapshot:
+            return None
+        strings = snapshot.get("strings") or []
+        for doc in snapshot.get("documents") or ():
+            index = doc.get("frameId")
+            if isinstance(index, int) and 0 <= index < len(strings) and strings[index] == frame_id:
+                return cls(doc, strings)
+        return None
+
+    def has(self, backend: int) -> bool:
+        return backend in self._index
+
+    def box(self, backend: int) -> tuple[float, float, float, float] | None:
+        """The node's box in its frame's viewport (CSS px), as ``DOM.getContentQuads`` gave
+        it: the snapshot's bounds are in document coordinates, so the scroll comes off."""
+        index = self._index.get(backend)
+        bounds = self._bounds.get(index) if index is not None else None
+        if not bounds or len(bounds) < 4:
+            return None
+        x, y, width, height = (float(v) for v in bounds[:4])
+        if width <= 0 or height <= 0:
+            return None
+        return x - self._scroll[0], y - self._scroll[1], width, height
+
+    def attribute(self, backend: int, name: str) -> str | None:
+        """An attribute as written in the markup (what Playwright prints for an href)."""
+        index = self._index.get(backend)
+        if index is None or index >= len(self._attributes):
+            return None
+        pairs = self._attributes[index] or []
+        strings = self._strings
+        for key, value in zip(pairs[0::2], pairs[1::2], strict=False):
+            if 0 <= key < len(strings) and strings[key] == name:
+                return strings[value] if 0 <= value < len(strings) else None
+        return None
+
+
+_pauses = 0
+
+
+@contextlib.contextmanager
+def _collector_paused():
+    """Hold the cyclic garbage collector off while a snapshot is built.
+
+    A long page's accessibility tree arrives as about a million small objects (10+ MB of
+    JSON) that live only until the snapshot is written. With the collector on, parsing and
+    then walking them sets off collection after collection, each walking all of them; held
+    off, they are freed by reference counting when the build returns and the collector
+    never sees them. Nothing here makes cycles. Reads may overlap (several spaces), so
+    the pause is counted and the collector comes back with the last of them.
+    """
+    global _pauses
+    if _pauses == 0 and not gc.isenabled():
+        yield  # someone else turned it off; leave it to them
+        return
+    _pauses += 1
+    gc.disable()
+    try:
+        yield
+    finally:
+        _pauses -= 1
+        if _pauses == 0:
+            gc.enable()
+
+
 async def aria_snapshot(
     page: NativePage,
     frame: FrameRef,
@@ -224,7 +385,8 @@ async def aria_snapshot(
 ) -> str:
     """The snapshot of ``root_backend``'s subtree; with ``refs``, the page's new ref table."""
     builder = _Builder(page, refs=refs, boxes=boxes, depth=depth)
-    lines = await builder.frame(frame, root_backend, "", 0)
+    with _collector_paused():
+        lines = await builder.frame(frame, root_backend, "", 0)
     if refs:
         page._refs = builder.table
     return "\n".join(lines)
