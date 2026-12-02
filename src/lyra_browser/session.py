@@ -20,6 +20,7 @@ envelope VEGA's UI can turn into a "install Chrome" prompt instead of crashing.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import importlib
 import importlib.util
@@ -574,6 +575,9 @@ class BrowserSession:
         # session adopts, so a run can listen to its requests and console. A plain
         # list of callables, like download_handler, so this module need not know why.
         self.page_observers: list[Any] = []
+        # Installed by ServerContext with spaces on: told of every tab the browser opens,
+        # instead of the session making it the active tab (see spaces.py).
+        self.on_new_tab: Any = None
         # What an observer raised, if any: an observer must not take the tab down,
         # but a listener that silently never attached would be a quiet lie in the run.
         self.observer_errors: list[str] = []
@@ -982,7 +986,12 @@ class BrowserSession:
         """
         self._watch_downloads(page)
         self._observe(page)
-        self._page = page
+        if self.on_new_tab is not None:
+            # Spaces on: a new tab is whoever opened it's, not the browser's next active
+            # tab — the context decides (see spaces.py).
+            self.on_new_tab(page)
+        else:
+            self._page = page
         if self._active_driver == "native" and self._cdp_guard is not None:
             task = asyncio.ensure_future(self._install_backstop(page, self._cdp_guard))
             self._backstops.add(task)
@@ -1014,6 +1023,58 @@ class BrowserSession:
             # download nobody judges stays in the driver's temp dir and is deleted
             # when the window closes — it never reaches ``download_dir``.
             pass
+
+    async def new_tab(self, *, new_window: bool = False) -> Page:
+        """Open a blank tab, starting the browser first if it is not running (spaces on:
+        a space that owns no tab gets one of its own). The tab is not made active.
+
+        ``new_window`` opens it in a window of its own (spaces on, headful: each space works
+        in its own window, so one session's tabs never land among another's).
+        """
+        if self._context is None:
+            await self.start()
+        assert self._context is not None
+        async with self._page_lock:
+            anchor = next(iter(self.open_pages()), None)
+            if not new_window or anchor is None:
+                return await self._context.new_page()
+            return await self._new_window(anchor)
+
+    async def _new_window(self, anchor: Page) -> Page:
+        """A blank tab in a new window: ``Target.createTarget(newWindow)`` on a CDP session
+        (``context.new_page`` adds a tab to the last window, measured 2026-12-02), then the
+        context's ``page`` event that carries it."""
+        assert self._context is not None
+        arrived: list[Page] = []
+        changed = asyncio.Event()
+
+        def on_page(page: Page) -> None:
+            arrived.append(page)
+            changed.set()
+
+        self._context.on("page", on_page)
+        try:
+            session = await self._context.new_cdp_session(anchor)
+            try:
+                made = await session.send(
+                    "Target.createTarget", {"url": "about:blank", "newWindow": True}
+                )
+            finally:
+                await session.detach()
+            want = made.get("targetId", "")
+            deadline = asyncio.get_running_loop().time() + _NEW_WINDOW_BUDGET_S
+            while True:
+                for page in list(arrived):
+                    if await target_id_of(page) == want:
+                        return page
+                left = deadline - asyncio.get_running_loop().time()
+                if left <= 0:
+                    raise RuntimeError("the new window's tab never arrived")
+                changed.clear()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(changed.wait(), left)
+        finally:
+            self._context.remove_listener("page", on_page)
 
     def open_pages(self) -> list[Page]:
         """Every open tab, oldest first — the order ``tabs`` numbers them in."""
@@ -1218,3 +1279,23 @@ class BrowserSession:
                 await sidecar.stop()
         if not lost:
             self._guard_lost = None
+
+
+# How long a tab opened in a new window gets to show up as a page (spaces on, headful).
+_NEW_WINDOW_BUDGET_S = 10.0
+
+
+async def target_id_of(page: Any) -> str:
+    """The CDP target id of a tab: the native driver knows it; Playwright is asked."""
+    known = getattr(page, "target_id", None)
+    if isinstance(known, str) and known:
+        return known
+    try:
+        session = await page.context.new_cdp_session(page)
+        try:
+            info = await session.send("Target.getTargetInfo")
+        finally:
+            await session.detach()
+        return str(info.get("targetInfo", {}).get("targetId", ""))
+    except Exception:  # noqa: BLE001 — no id: the tab's requests are judged as nobody's
+        return ""

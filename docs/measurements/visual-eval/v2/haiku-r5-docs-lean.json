@@ -1,0 +1,1176 @@
+{
+  "date": "2026-12-02",
+  "lyra_commit": "5057447e7021",
+  "chrome_version": "Google Chrome 157.0.8103.38",
+  "brain": "claude-code",
+  "model": "haiku",
+  "model_reported": "haiku",
+  "repeats": 5,
+  "step_budget": 25,
+  "tasks": [
+    "tiny_find",
+    "tall_bar",
+    "far_target",
+    "hover_tip",
+    "regression",
+    "overlap",
+    "faint_text",
+    "misaligned"
+  ],
+  "suite": "v2",
+  "policy": "closed",
+  "server_env": {},
+  "goals": {
+    "tiny_find": "The page names a code at the top. Click the small tile that is labelled with that code.",
+    "tall_bar": "Click the tallest bar in the chart. Two bars are almost the same height.",
+    "far_target": "Click the purple hexagon on this page.",
+    "hover_tip": "Each round button shows a label while the pointer is over it. Click the button labelled 'Archive'.",
+    "regression": "Press 'Deploy'. Afterwards one tile looks slightly different than before: press 'This one' on that tile.",
+    "overlap": "On one card, part of the text is hidden behind something. Press 'Report' on that card.",
+    "faint_text": "On one card the text has much less contrast against its background than on the others. Press 'Report' on that card.",
+    "misaligned": "One box in the grid sits a few pixels out of line with the others. Click it."
+  },
+  "tool_use": {
+    "region": 18,
+    "name": 20,
+    "compare_to": 5,
+    "annotate": 20
+  },
+  "median_tool_calls": 10.0,
+  "median_seconds": 19.75,
+  "success_rate": 0.95,
+  "per_task": {
+    "tiny_find": 0.6,
+    "tall_bar": 1.0,
+    "far_target": 1.0,
+    "hover_tip": 1.0,
+    "regression": 1.0,
+    "overlap": 1.0,
+    "faint_text": 1.0,
+    "misaligned": 1.0
+  },
+  "parts": [
+    {
+      "date": "2026-12-02",
+      "lyra_commit": "5057447e7021",
+      "chrome_version": "Google Chrome 157.0.8103.38",
+      "episodes": 8
+    },
+    {
+      "date": "2026-12-02",
+      "lyra_commit": "5057447e7021",
+      "chrome_version": "Google Chrome 157.0.8103.38",
+      "episodes": 8
+    },
+    {
+      "date": "2026-12-02",
+      "lyra_commit": "5057447e7021",
+      "chrome_version": "Google Chrome 157.0.8103.38",
+      "episodes": 8
+    },
+    {
+      "date": "2026-12-02",
+      "lyra_commit": "5057447e7021",
+      "chrome_version": "Google Chrome 157.0.8103.38",
+      "episodes": 8
+    },
+    {
+      "date": "2026-12-02",
+      "lyra_commit": "5057447e7021",
+      "chrome_version": "Google Chrome 157.0.8103.38",
+      "episodes": 8
+    }
+  ],
+  "episodes": [
+    {
+      "task": "tiny_find",
+      "repeat": 0,
+      "success": true,
+      "steps": 26,
+      "seconds": 50.2,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 4,
+        "screenshot": 14,
+        "read_image": 2,
+        "note": 1,
+        "click": 2,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 9,
+        "name": 6,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 25,
+      "input_tokens": 38,
+      "cache_read_tokens": 405844,
+      "output_tokens": 5968,
+      "cost_usd": 0.010468739999999999
+    },
+    {
+      "task": "tall_bar",
+      "repeat": 0,
+      "success": true,
+      "steps": 19,
+      "seconds": 28.4,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 9,
+        "read_image": 1,
+        "note": 2,
+        "click": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 6,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 18,
+      "input_tokens": 26,
+      "cache_read_tokens": 215782,
+      "output_tokens": 3533,
+      "cost_usd": 0.005709795
+    },
+    {
+      "task": "far_target",
+      "repeat": 0,
+      "success": true,
+      "steps": 19,
+      "seconds": 25.7,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 7,
+        "scroll": 4,
+        "read_page": 2,
+        "click": 1,
+        "wait_for": 1,
+        "report_finding": 1,
+        "note": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 2,
+        "annotate": 6
+      },
+      "tool_calls": 18,
+      "input_tokens": 26,
+      "cache_read_tokens": 233585,
+      "output_tokens": 2576,
+      "cost_usd": 0.005560825
+    },
+    {
+      "task": "hover_tip",
+      "repeat": 0,
+      "success": true,
+      "steps": 15,
+      "seconds": 27.1,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 1,
+        "hover": 6,
+        "click": 1,
+        "report_finding": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 14,
+      "input_tokens": 20,
+      "cache_read_tokens": 170027,
+      "output_tokens": 2927,
+      "cost_usd": 0.0055277699999999996
+    },
+    {
+      "task": "regression",
+      "repeat": 0,
+      "success": true,
+      "steps": 6,
+      "seconds": 14.0,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 2,
+        "click": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 5,
+      "input_tokens": 12,
+      "cache_read_tokens": 74975,
+      "output_tokens": 1288,
+      "cost_usd": 0.002317325
+    },
+    {
+      "task": "overlap",
+      "repeat": 0,
+      "success": true,
+      "steps": 10,
+      "seconds": 15.9,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 4,
+        "read_page": 2,
+        "click": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 3,
+        "name": 3,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 9,
+      "input_tokens": 14,
+      "cache_read_tokens": 92490,
+      "output_tokens": 1820,
+      "cost_usd": 0.0029214249999999996
+    },
+    {
+      "task": "faint_text",
+      "repeat": 0,
+      "success": true,
+      "steps": 4,
+      "seconds": 9.5,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 1,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 3,
+      "input_tokens": 8,
+      "cache_read_tokens": 48312,
+      "output_tokens": 712,
+      "cost_usd": 0.001645795
+    },
+    {
+      "task": "misaligned",
+      "repeat": 0,
+      "success": true,
+      "steps": 7,
+      "seconds": 15.5,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 1,
+        "click": 1,
+        "read_page": 2,
+        "note": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 6,
+      "input_tokens": 12,
+      "cache_read_tokens": 85711,
+      "output_tokens": 1529,
+      "cost_usd": 0.00279206
+    },
+    {
+      "task": "tiny_find",
+      "repeat": 1,
+      "success": false,
+      "steps": 29,
+      "seconds": 57.9,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 16,
+        "press_key": 3,
+        "note": 1,
+        "click": 2,
+        "report_finding": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 11,
+        "name": 7,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 28,
+      "input_tokens": 42,
+      "cache_read_tokens": 496910,
+      "output_tokens": 6807,
+      "cost_usd": 0.012154175
+    },
+    {
+      "task": "tall_bar",
+      "repeat": 1,
+      "success": true,
+      "steps": 9,
+      "seconds": 18.8,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 2,
+        "screenshot": 3,
+        "click": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 2,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 8,
+      "input_tokens": 16,
+      "cache_read_tokens": 112645,
+      "output_tokens": 2032,
+      "cost_usd": 0.003360425
+    },
+    {
+      "task": "far_target",
+      "repeat": 1,
+      "success": true,
+      "steps": 15,
+      "seconds": 23.4,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 4,
+        "scroll": 4,
+        "read_page": 3,
+        "click": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 4
+      },
+      "tool_calls": 14,
+      "input_tokens": 22,
+      "cache_read_tokens": 178065,
+      "output_tokens": 2335,
+      "cost_usd": 0.004622725
+    },
+    {
+      "task": "hover_tip",
+      "repeat": 1,
+      "success": true,
+      "steps": 15,
+      "seconds": 30.6,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 2,
+        "screenshot": 1,
+        "hover": 7,
+        "click": 1,
+        "report_finding": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 14,
+      "input_tokens": 22,
+      "cache_read_tokens": 209360,
+      "output_tokens": 2669,
+      "cost_usd": 0.005935050000000001
+    },
+    {
+      "task": "regression",
+      "repeat": 1,
+      "success": true,
+      "steps": 10,
+      "seconds": 15.0,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 4,
+        "screenshot": 2,
+        "click": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 2,
+        "compare_to": 1,
+        "annotate": 0
+      },
+      "tool_calls": 9,
+      "input_tokens": 14,
+      "cache_read_tokens": 94189,
+      "output_tokens": 1382,
+      "cost_usd": 0.0026627900000000004
+    },
+    {
+      "task": "overlap",
+      "repeat": 1,
+      "success": true,
+      "steps": 11,
+      "seconds": 21.1,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 3,
+        "read_page": 2,
+        "note": 1,
+        "click": 1,
+        "report_finding": 1,
+        "verdict": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 2,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 10,
+      "input_tokens": 14,
+      "cache_read_tokens": 96177,
+      "output_tokens": 2209,
+      "cost_usd": 0.00320317
+    },
+    {
+      "task": "faint_text",
+      "repeat": 1,
+      "success": true,
+      "steps": 5,
+      "seconds": 9.6,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 1,
+        "screenshot": 1,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 1,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 4,
+      "input_tokens": 8,
+      "cache_read_tokens": 48173,
+      "output_tokens": 713,
+      "cost_usd": 0.001637405
+    },
+    {
+      "task": "misaligned",
+      "repeat": 1,
+      "success": true,
+      "steps": 9,
+      "seconds": 16.8,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 3,
+        "read_page": 2,
+        "click": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 2,
+        "name": 2,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 8,
+      "input_tokens": 12,
+      "cache_read_tokens": 80854,
+      "output_tokens": 1888,
+      "cost_usd": 0.0027996150000000005
+    },
+    {
+      "task": "tiny_find",
+      "repeat": 2,
+      "success": true,
+      "steps": 18,
+      "seconds": 36.5,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 10,
+        "click": 2,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 6,
+        "name": 6,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 17,
+      "input_tokens": 30,
+      "cache_read_tokens": 253363,
+      "output_tokens": 3776,
+      "cost_usd": 0.00772213
+    },
+    {
+      "task": "tall_bar",
+      "repeat": 2,
+      "success": true,
+      "steps": 16,
+      "seconds": 24.2,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 8,
+        "read_page": 2,
+        "click": 2,
+        "report_finding": 1,
+        "note": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 5,
+        "name": 2,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 15,
+      "input_tokens": 22,
+      "cache_read_tokens": 177445,
+      "output_tokens": 2898,
+      "cost_usd": 0.005004775
+    },
+    {
+      "task": "far_target",
+      "repeat": 2,
+      "success": true,
+      "steps": 15,
+      "seconds": 25.4,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 3,
+        "scroll": 4,
+        "read_page": 2,
+        "click": 1,
+        "report_finding": 1,
+        "note": 1,
+        "finish": 2
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 3
+      },
+      "tool_calls": 14,
+      "input_tokens": 22,
+      "cache_read_tokens": 183221,
+      "output_tokens": 2850,
+      "cost_usd": 0.004982784999999999
+    },
+    {
+      "task": "hover_tip",
+      "repeat": 2,
+      "success": true,
+      "steps": 15,
+      "seconds": 23.9,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 1,
+        "hover": 6,
+        "click": 1,
+        "note": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 14,
+      "input_tokens": 18,
+      "cache_read_tokens": 163119,
+      "output_tokens": 2435,
+      "cost_usd": 0.00515299
+    },
+    {
+      "task": "regression",
+      "repeat": 2,
+      "success": true,
+      "steps": 9,
+      "seconds": 14.1,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 2,
+        "click": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 2,
+        "compare_to": 1,
+        "annotate": 0
+      },
+      "tool_calls": 8,
+      "input_tokens": 12,
+      "cache_read_tokens": 77302,
+      "output_tokens": 1290,
+      "cost_usd": 0.002384095
+    },
+    {
+      "task": "overlap",
+      "repeat": 2,
+      "success": true,
+      "steps": 9,
+      "seconds": 15.4,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 3,
+        "read_page": 2,
+        "report_finding": 1,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 2,
+        "name": 2,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 8,
+      "input_tokens": 12,
+      "cache_read_tokens": 80296,
+      "output_tokens": 1848,
+      "cost_usd": 0.0028977850000000004
+    },
+    {
+      "task": "faint_text",
+      "repeat": 2,
+      "success": true,
+      "steps": 5,
+      "seconds": 11.0,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 1,
+        "note": 1,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 4,
+      "input_tokens": 8,
+      "cache_read_tokens": 48457,
+      "output_tokens": 765,
+      "cost_usd": 0.0016931200000000002
+    },
+    {
+      "task": "misaligned",
+      "repeat": 2,
+      "success": true,
+      "steps": 6,
+      "seconds": 15.5,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 1,
+        "click": 1,
+        "read_page": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 5,
+      "input_tokens": 10,
+      "cache_read_tokens": 68164,
+      "output_tokens": 1607,
+      "cost_usd": 0.0026010150000000004
+    },
+    {
+      "task": "tiny_find",
+      "repeat": 3,
+      "success": true,
+      "steps": 16,
+      "seconds": 33.0,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 8,
+        "click": 2,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 6,
+        "name": 1,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 15,
+      "input_tokens": 26,
+      "cache_read_tokens": 223394,
+      "output_tokens": 3437,
+      "cost_usd": 0.00611979
+    },
+    {
+      "task": "tall_bar",
+      "repeat": 3,
+      "success": true,
+      "steps": 17,
+      "seconds": 30.9,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 2,
+        "screenshot": 9,
+        "click": 3,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 6,
+        "name": 3,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 16,
+      "input_tokens": 26,
+      "cache_read_tokens": 224691,
+      "output_tokens": 3748,
+      "cost_usd": 0.006291010000000001
+    },
+    {
+      "task": "far_target",
+      "repeat": 3,
+      "success": true,
+      "steps": 16,
+      "seconds": 27.6,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 5,
+        "read_page": 2,
+        "scroll": 4,
+        "click": 2,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 15,
+      "input_tokens": 20,
+      "cache_read_tokens": 172708,
+      "output_tokens": 2482,
+      "cost_usd": 0.005030079999999999
+    },
+    {
+      "task": "hover_tip",
+      "repeat": 3,
+      "success": true,
+      "steps": 11,
+      "seconds": 21.2,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 1,
+        "hover": 3,
+        "click": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 10,
+      "input_tokens": 18,
+      "cache_read_tokens": 137427,
+      "output_tokens": 1981,
+      "cost_usd": 0.003998695
+    },
+    {
+      "task": "regression",
+      "repeat": 3,
+      "success": true,
+      "steps": 10,
+      "seconds": 17.7,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 4,
+        "screenshot": 2,
+        "click": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 2,
+        "compare_to": 1,
+        "annotate": 0
+      },
+      "tool_calls": 9,
+      "input_tokens": 14,
+      "cache_read_tokens": 93880,
+      "output_tokens": 1461,
+      "cost_usd": 0.00270745
+    },
+    {
+      "task": "overlap",
+      "repeat": 3,
+      "success": true,
+      "steps": 11,
+      "seconds": 16.7,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 4,
+        "read_page": 3,
+        "report_finding": 1,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 2,
+        "name": 2,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 10,
+      "input_tokens": 14,
+      "cache_read_tokens": 92726,
+      "output_tokens": 1800,
+      "cost_usd": 0.002868785
+    },
+    {
+      "task": "faint_text",
+      "repeat": 3,
+      "success": true,
+      "steps": 5,
+      "seconds": 10.7,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 1,
+        "screenshot": 1,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 1,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 4,
+      "input_tokens": 8,
+      "cache_read_tokens": 48296,
+      "output_tokens": 789,
+      "cost_usd": 0.001689135
+    },
+    {
+      "task": "misaligned",
+      "repeat": 3,
+      "success": true,
+      "steps": 8,
+      "seconds": 17.7,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 2,
+        "read_page": 3,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 1,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 7,
+      "input_tokens": 12,
+      "cache_read_tokens": 88864,
+      "output_tokens": 1690,
+      "cost_usd": 0.00302709
+    },
+    {
+      "task": "tiny_find",
+      "repeat": 4,
+      "success": false,
+      "steps": 22,
+      "seconds": 42.1,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 12,
+        "click": 3,
+        "report_finding": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 9,
+        "name": 6,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 21,
+      "input_tokens": 34,
+      "cache_read_tokens": 314092,
+      "output_tokens": 4726,
+      "cost_usd": 0.00921832
+    },
+    {
+      "task": "tall_bar",
+      "repeat": 4,
+      "success": true,
+      "steps": 21,
+      "seconds": 36.5,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 2,
+        "screenshot": 12,
+        "read_image": 1,
+        "click": 2,
+        "note": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 7,
+        "name": 4,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 20,
+      "input_tokens": 30,
+      "cache_read_tokens": 296315,
+      "output_tokens": 4225,
+      "cost_usd": 0.007677650000000001
+    },
+    {
+      "task": "far_target",
+      "repeat": 4,
+      "success": true,
+      "steps": 11,
+      "seconds": 19.8,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 3,
+        "read_page": 2,
+        "scroll": 2,
+        "click": 1,
+        "report_finding": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 2
+      },
+      "tool_calls": 10,
+      "input_tokens": 16,
+      "cache_read_tokens": 116070,
+      "output_tokens": 1917,
+      "cost_usd": 0.003502675
+    },
+    {
+      "task": "hover_tip",
+      "repeat": 4,
+      "success": true,
+      "steps": 15,
+      "seconds": 28.3,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "read_page": 2,
+        "screenshot": 2,
+        "hover": 6,
+        "click": 1,
+        "report_finding": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 2
+      },
+      "tool_calls": 14,
+      "input_tokens": 20,
+      "cache_read_tokens": 188155,
+      "output_tokens": 2926,
+      "cost_usd": 0.0059288
+    },
+    {
+      "task": "regression",
+      "repeat": 4,
+      "success": true,
+      "steps": 10,
+      "seconds": 19.7,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 3,
+        "screenshot": 3,
+        "click": 2,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 1,
+        "name": 1,
+        "compare_to": 2,
+        "annotate": 0
+      },
+      "tool_calls": 9,
+      "input_tokens": 16,
+      "cache_read_tokens": 117979,
+      "output_tokens": 1958,
+      "cost_usd": 0.003610765
+    },
+    {
+      "task": "overlap",
+      "repeat": 4,
+      "success": true,
+      "steps": 12,
+      "seconds": 19.2,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 5,
+        "read_page": 3,
+        "report_finding": 1,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 2,
+        "name": 5,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 11,
+      "input_tokens": 16,
+      "cache_read_tokens": 111755,
+      "output_tokens": 2174,
+      "cost_usd": 0.0034499000000000005
+    },
+    {
+      "task": "faint_text",
+      "repeat": 4,
+      "success": true,
+      "steps": 5,
+      "seconds": 10.5,
+      "exit": "reached_goal",
+      "tools": {
+        "navigate": 1,
+        "read_page": 1,
+        "screenshot": 1,
+        "click": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 1,
+        "compare_to": 0,
+        "annotate": 0
+      },
+      "tool_calls": 4,
+      "input_tokens": 8,
+      "cache_read_tokens": 48251,
+      "output_tokens": 774,
+      "cost_usd": 0.00167756
+    },
+    {
+      "task": "misaligned",
+      "repeat": 4,
+      "success": true,
+      "steps": 5,
+      "seconds": 12.1,
+      "exit": "partial",
+      "tools": {
+        "navigate": 1,
+        "screenshot": 1,
+        "click": 1,
+        "read_page": 1,
+        "finish": 1
+      },
+      "seeing": {
+        "region": 0,
+        "name": 0,
+        "compare_to": 0,
+        "annotate": 1
+      },
+      "tool_calls": 4,
+      "input_tokens": 10,
+      "cache_read_tokens": 68222,
+      "output_tokens": 1020,
+      "cost_usd": 0.002227345
+    }
+  ]
+}

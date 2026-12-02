@@ -440,6 +440,14 @@ class Config:
     # agent that looks at the page on every turn would otherwise fill the disk
     # over a long session. Oldest go first; 0 disables pruning.
     capture_keep: int = 200
+    # Captures larger than this on their long edge are downscaled (``0``: never), and
+    # report the ``scale`` that maps their pixels back to CSS pixels (marks.py).
+    capture_max_edge: int = 1568
+    # A screenshot first waits, at most this long, for the page to stop changing
+    # (evidence.wait_stable). ``0``: capture at once.
+    capture_settle_ms: int = 1000
+    # Action replies carry ``visual_change`` from before/after thumbnails (evidence.py).
+    evidence: bool = True
 
     # Where downloads land — derived like capture_dir, see _default_download_dir.
     download_dir: Path = field(init=False)
@@ -515,10 +523,28 @@ class Config:
     # model sets (see bypass.py). ``denied_origins``, opaque origins and a takeover
     # still win.
     follow_bypass: bool = True
+    # The virtual cursor (cursor.py): a pointer drawn with the DevTools overlay that
+    # travels to each pointer action's target, the real mouse moving along the same
+    # path. ``LYRA_BROWSER_CURSOR=off`` removes both. ``cursor_ms`` is the travel time.
+    cursor: bool = True
+    cursor_ms: int = 300
+    # The first open_browser on an empty lyra profile offers the user's own browser
+    # profiles to import, by elicitation (profile_onboard.py). Asked only where a person
+    # answers: never under ``autonomous``, ``legacy``, ``off`` or bypass. UAT turns it off.
+    first_run_import: bool = True
+    # Opt-in: each open_browser re-imports the profile the user imported, when its files
+    # changed since (same browser, profile and sites; ``LYRA_BROWSER_PROFILE_SYNC=1``).
+    profile_sync: bool = False
     # How long an unanswered prompt holds its tool call before it becomes a
     # denial. Five minutes suits a person at a screen; a gateway nobody is
     # watching wants it short (docs/HERMES_INTEGRATION.md).
     consent_timeout_s: float = 300.0
+    # How many times the same bot check (vendor at an origin) may stop the agent before
+    # navigate answers ``challenge_abandoned`` instead of ``challenge``.
+    challenge_max_attempts: int = 3
+    # ``"module:function"`` of an operator-installed solver an interactive bot check is
+    # handed to when nobody is attending. None: checks are named and handed over only.
+    captcha_solver: str | None = None
     # Sites the operator has pre-approved for NAVIGATE (and the INTERACT it
     # implies), so one they always use is not asked about again. Entry forms:
     # see parse_trusted_origins. An answer, not a consent channel, and never a
@@ -547,6 +573,15 @@ class Config:
     # handoff closes the window, so this is long enough that a person watching
     # one the agent is not currently driving does not lose it.
     owner_idle_timeout_s: float = 900.0
+    spaces: bool = False
+    """Serve several MCP sessions at once, each in its own space (its tabs, grants and
+    captures) of the one browser. Opt-in: ``LYRA_BROWSER_SPACES=1``. Off, the browser
+    serves one session at a time (``session_conflict``). See spaces.py."""
+    steps_reply: str = "compact"
+    """How ``run_steps`` reports the steps that ran before the last: ``compact`` (status
+    and the few fields needed to go on) or ``full`` (each tool's whole reply, as before
+    2026-12). ``LYRA_BROWSER_STEPS_REPLY``; anything but ``full`` is compact. See
+    tools/steps.py."""
     # "enforce" blocks navigations that no grant covers; "observe" only records
     # what it would have blocked, which is how a change to this layer gets
     # measured for false positives before it is switched on.
@@ -601,6 +636,11 @@ class Config:
         # The native driver has no context.route: its guard is the cdp sidecar, the
         # stricter of the two (every redirect hop), so asking for native asks for that.
         if self.driver == "native":
+            self.guard_backend = "cdp"
+        # Spaces judge a request by the target it came from; only the cdp sidecar knows
+        # that for a popup's first request (Playwright hands the route no frame for it,
+        # measured 2026-12-02), so spaces take the cdp guard on every driver.
+        if self.spaces:
             self.guard_backend = "cdp"
         # Turning approval off is an explicit instruction not to ask anyone.
         if not self.require_approval:
@@ -676,6 +716,10 @@ class Config:
             # substitutes an empty string, and that must not read as "off".
             follow_bypass=_as_optional_bool(_env("LYRA_BROWSER_FOLLOW_BYPASS")) is not False,
             consent_timeout_s=_as_float(_env("LYRA_BROWSER_CONSENT_TIMEOUT"), default=300.0),
+            challenge_max_attempts=max(
+                1, _as_int(_env("LYRA_BROWSER_CHALLENGE_MAX_ATTEMPTS"), default=3)
+            ),
+            captcha_solver=_env("LYRA_BROWSER_CAPTCHA_SOLVER") or None,
             trusted_origins=parse_trusted_origins(_env("LYRA_BROWSER_TRUSTED_ORIGINS")).entries,
             trusted_send_origins=parse_trusted_origins(
                 _env("LYRA_BROWSER_TRUSTED_SEND_ORIGINS")
@@ -703,6 +747,28 @@ class Config:
                 _env("LYRA_BROWSER_GUARD") or cls.__dataclass_fields__["guard_backend"].default
             ),
             sandbox=_as_bool(_env("LYRA_BROWSER_SANDBOX"), default=True),
+            spaces=_as_bool(_env("LYRA_BROWSER_SPACES"), default=False),
+            steps_reply=(
+                "full"
+                if (_env("LYRA_BROWSER_STEPS_REPLY") or "").strip().lower() == "full"
+                else "compact"
+            ),
+            cursor=_as_optional_bool(_env("LYRA_BROWSER_CURSOR")) is not False,
+            first_run_import=_as_optional_bool(_env("LYRA_BROWSER_FIRST_RUN_IMPORT")) is not False,
+            profile_sync=_as_optional_bool(_env("LYRA_BROWSER_PROFILE_SYNC")) is True,
+            cursor_ms=_as_int(
+                _env("LYRA_BROWSER_CURSOR_MS"),
+                default=cls.__dataclass_fields__["cursor_ms"].default,
+            ),
+            capture_max_edge=_as_int(
+                _env("LYRA_BROWSER_CAPTURE_MAX_EDGE"),
+                default=cls.__dataclass_fields__["capture_max_edge"].default,
+            ),
+            capture_settle_ms=_as_int(
+                _env("LYRA_BROWSER_CAPTURE_SETTLE_MS"),
+                default=cls.__dataclass_fields__["capture_settle_ms"].default,
+            ),
+            evidence=_as_optional_bool(_env("LYRA_BROWSER_EVIDENCE")) is not False,
             capture_keep=_as_int(
                 _env("LYRA_BROWSER_CAPTURE_KEEP"),
                 default=cls.__dataclass_fields__["capture_keep"].default,

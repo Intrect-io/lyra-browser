@@ -254,6 +254,20 @@ def test_closed_policy_pins_elicit(tmp_path):
     assert build_config(spec, tmp_path).consent_channel == "elicit"
 
 
+def test_steps_reply_reaches_the_config_and_defaults_to_compact(tmp_path):
+    """The A/B of run_steps's reply is a spec field: a run never reads the operator's env."""
+    from lyra_browser.uat.server import build_config
+    from lyra_browser.uat.spec import RunSpec
+
+    doc = _run_doc({"trusted_origins": ["example.com"]})
+    assert build_config(RunSpec.model_validate(doc), tmp_path).steps_reply == "compact"
+    doc["steps_reply"] = "full"
+    assert build_config(RunSpec.model_validate(doc), tmp_path).steps_reply == "full"
+    doc["steps_reply"] = "terse"
+    with pytest.raises(ValueError):
+        RunSpec.model_validate(doc)
+
+
 def test_unknown_policy_is_an_error():
     from lyra_browser.uat.spec import RunSpec
 

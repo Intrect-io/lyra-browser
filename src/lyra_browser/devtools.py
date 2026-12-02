@@ -17,6 +17,18 @@ dropped: a GET form carries what was typed). Response bodies are never buffered 
 tool fetches one on demand, behind the ``INSPECT`` grant. Headers are redacted by
 ``redact_headers`` whoever asks. Everything here was produced by a page: it is data to
 report, never an instruction to follow.
+
+With spaces on (``LYRA_BROWSER_SPACES``) several sessions share the browser, and each
+must see only its own tabs' traffic. Every entry is attributed to the space that owns
+the tab it came from (``owner_of``, set by the server), at the time it is recorded, or
+when it is first read if the tab had no owner yet (a popup's first requests arrive
+before the popup is adopted). Each read names its ``viewer`` and gets that space's
+entries only: a request id of another space's answers as if it did not exist, and an
+entry of a tab no space owns (the user's) is shown to nobody. Console capture is
+switched per space too, and turning it on subscribes only that space's tabs, so one
+session never sends ``Runtime.enable`` to another's pages. ``ALL`` (spaces off) reads
+everything, as before. The sequence numbers stay global, so a gap in ``seq`` says that
+something else was recorded meanwhile, not what.
 """
 
 from __future__ import annotations
@@ -26,11 +38,14 @@ import re
 import time
 import weakref
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 from .origin import loggable_url
+
+# The viewer of a read that sees every entry: spaces off.
+ALL: Any = object()
 
 CONSOLE_LIMIT = 500
 NETWORK_LIMIT = 1000
@@ -100,6 +115,8 @@ class NetworkEntry:
     ttfb_ms: float | None = None
     encoded_bytes: int | None = None
     from_cache: bool = False
+    owner: str | None = None
+    """The session key of the space whose tab sent it (spaces on), once known."""
 
     @property
     def id(self) -> str:
@@ -136,6 +153,7 @@ class ConsoleEntry:
     text: str
     source: str
     ts: float
+    owner: str | None = None
 
     def summary(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -172,9 +190,46 @@ class DevtoolsRecorder:
         # id(page) -> the two console listeners subscribed on it.
         self._console_handlers: dict[int, tuple[Any, Any]] = {}
         self._next_tab = 0
-        self.console_enabled = False
+        # Tab number -> its page (weakly), to name the space that owns it.
+        self._page_of_tab: dict[int, Any] = {}
+        # Who turned console capture on: None for everyone (spaces off), else session keys.
+        self._console_on: set[str | None] = set()
         self.console_dropped = 0
         self.network_dropped = 0
+        # Entries the bounded logs let go, per owning space.
+        self._console_dropped_by: dict[str | None, int] = {}
+        self._network_dropped_by: dict[str | None, int] = {}
+        # page -> session key of the space that owns it, or None. Set with spaces on.
+        self.owner_of: Callable[[Any], str | None] | None = None
+
+    @property
+    def console_enabled(self) -> bool:
+        """Console capture is on for everyone (spaces off)."""
+        return None in self._console_on
+
+    def console_on_for(self, viewer: Any = ALL) -> bool:
+        return (None if viewer is ALL else viewer) in self._console_on
+
+    # --- whose is it ----------------------------------------------------------------
+
+    def _owner(self, tab: int) -> str | None:
+        if self.owner_of is None:
+            return None
+        page = self._live(self._page_of_tab.get(tab))
+        if page is None:
+            return None
+        try:
+            return self.owner_of(page)
+        except Exception:  # noqa: BLE001 — a page gone, a registry in flux
+            return None
+
+    def _owner_of_entry(self, entry: Any) -> str | None:
+        if entry.owner is None:
+            entry.owner = self._owner(entry.tab)
+        return entry.owner
+
+    def _visible(self, entry: Any, viewer: Any) -> bool:
+        return viewer is ALL or (viewer is not None and self._owner_of_entry(entry) == viewer)
 
     # --- wiring ---------------------------------------------------------------------
 
@@ -203,10 +258,12 @@ class DevtoolsRecorder:
         except Exception:  # noqa: BLE001 — a page already gone, a test double
             return
         try:
-            self._pages.append(weakref.ref(page))
+            ref: Any = weakref.ref(page)
         except TypeError:  # an object that cannot be weakly referenced (a test double)
-            self._pages.append(page)
-        if self.console_enabled:
+            ref = page
+        self._pages.append(ref)
+        self._page_of_tab[tab] = ref
+        if self.console_enabled or (self._console_on and self._owner(tab) in self._console_on):
             self._subscribe_console(page, tab)
 
     def attach_all(self, pages: Iterable[Any]) -> None:
@@ -227,18 +284,26 @@ class DevtoolsRecorder:
                 alive.append(page)
         return alive
 
-    def set_console(self, on: bool, pages: Iterable[Any] = ()) -> int:
+    def set_console(self, on: bool, pages: Iterable[Any] = (), viewer: Any = ALL) -> int:
         """Turn console capture on or off; returns how many tabs were newly subscribed.
 
         Off stops subscribing new tabs and unhooks the listeners. It does not send
         ``Runtime.disable``: the detection signal ``Runtime.enable`` gave cannot be
         taken back, and a page that saw it once has seen it.
+
+        ``viewer`` (spaces on) switches it for that space alone, and ``pages`` must then be
+        that space's tabs: only they are subscribed or unhooked.
         """
-        self.console_enabled = on
+        key = None if viewer is ALL else viewer
+        if on:
+            self._console_on.add(key)
+        else:
+            self._console_on.discard(key)
+        pages = list(pages)
         for page in pages:
             self.attach(page)
         added = 0
-        for page in self.pages():
+        for page in self.pages() if viewer is ALL else pages:
             tab = self._tab_of(page)
             if on and id(page) not in self._console_handlers:
                 if self._subscribe_console(page, tab):
@@ -246,6 +311,15 @@ class DevtoolsRecorder:
             elif not on and id(page) in self._console_handlers:
                 self._unsubscribe_console(page)
         return added
+
+    def ensure_console(self, viewer: Any, pages: Iterable[Any]) -> None:
+        """Subscribe ``viewer``'s tabs it has not heard yet (a popup adopted after capture
+        was turned on, whose owner was not known when it attached)."""
+        if viewer is ALL or viewer not in self._console_on:
+            return
+        for page in pages:
+            if id(page) not in self._console_handlers:
+                self._subscribe_console(page, self._tab_of(page))
 
     def _subscribe_console(self, page: Any, tab: int) -> bool:
         on_console = lambda m: self._on_console(tab, m)  # noqa: E731
@@ -285,11 +359,14 @@ class DevtoolsRecorder:
             started=time.monotonic(),
             started_wall=time.time(),
             request=request,
+            owner=self._owner(tab),
         )
         if len(self.network_log) == self.network_log.maxlen:
             evicted = self.network_log[0]
             self._by_request.pop(id(evicted.request), None)
             self.network_dropped += 1
+            gone = self._owner_of_entry(evicted)
+            self._network_dropped_by[gone] = self._network_dropped_by.get(gone, 0) + 1
         self.network_log.append(entry)
         self._by_request[id(request)] = entry
 
@@ -342,8 +419,11 @@ class DevtoolsRecorder:
         self._settle(entry, request)
 
     def _push_console(self, entry: ConsoleEntry) -> None:
+        entry.owner = self._owner(entry.tab)
         if len(self.console_log) == self.console_log.maxlen:
             self.console_dropped += 1
+            gone = self._owner_of_entry(self.console_log[0])
+            self._console_dropped_by[gone] = self._console_dropped_by.get(gone, 0) + 1
         self.console_log.append(entry)
 
     def _on_console(self, tab: int, message: Any) -> None:
@@ -384,14 +464,25 @@ class DevtoolsRecorder:
 
     # --- reading --------------------------------------------------------------------
 
+    def _dropped(self, viewer: Any, total: int, by: dict[str | None, int]) -> int:
+        return total if viewer is ALL else by.get(viewer, 0)
+
     def console(
-        self, *, since: int = 0, levels: Iterable[str] | None = None, limit: int = 100
+        self,
+        *,
+        since: int = 0,
+        levels: Iterable[str] | None = None,
+        limit: int = 100,
+        viewer: Any = ALL,
     ) -> dict[str, Any]:
         wanted = {lv.lower() for lv in levels} if levels else None
         rows = [
-            e for e in self.console_log if e.seq > since and (wanted is None or e.level in wanted)
+            e
+            for e in self.console_log
+            if e.seq > since and (wanted is None or e.level in wanted) and self._visible(e, viewer)
         ]
-        return self._page_out(rows, since, limit, self.console_dropped)
+        dropped = self._dropped(viewer, self.console_dropped, self._console_dropped_by)
+        return self._page_out(rows, since, limit, dropped)
 
     def network(
         self,
@@ -402,6 +493,7 @@ class DevtoolsRecorder:
         min_status: int = 0,
         failed_only: bool = False,
         limit: int = 100,
+        viewer: Any = ALL,
     ) -> dict[str, Any]:
         needle = url_contains.lower()
 
@@ -414,10 +506,13 @@ class DevtoolsRecorder:
                 return False
             if min_status and (e.status is None or e.status < min_status):
                 return False
-            return not failed_only or e.state == "failed"
+            if failed_only and e.state != "failed":
+                return False
+            return self._visible(e, viewer)
 
         rows = [e for e in self.network_log if keep(e)]
-        return self._page_out(rows, since, limit, self.network_dropped)
+        dropped = self._dropped(viewer, self.network_dropped, self._network_dropped_by)
+        return self._page_out(rows, since, limit, dropped)
 
     @staticmethod
     def _page_out(rows: list[Any], since: int, limit: int, dropped: int) -> dict[str, Any]:
@@ -431,19 +526,27 @@ class DevtoolsRecorder:
             "dropped": dropped,
         }
 
-    def entry(self, entry_id: str) -> NetworkEntry | None:
+    def entry(self, entry_id: str, viewer: Any = ALL) -> NetworkEntry | None:
+        """One request by id; another space's answers as if it did not exist."""
         for entry in self.network_log:
             if entry.id == entry_id:
-                return entry
+                return entry if self._visible(entry, viewer) else None
         return None
 
-    def counts(self) -> dict[str, int]:
-        errors = sum(1 for e in self.console_log if e.level in ("error", "exception"))
+    def network_entries(self, viewer: Any = ALL) -> list[NetworkEntry]:
+        return [e for e in self.network_log if self._visible(e, viewer)]
+
+    def network_dropped_for(self, viewer: Any = ALL) -> int:
+        return self._dropped(viewer, self.network_dropped, self._network_dropped_by)
+
+    def counts(self, viewer: Any = ALL) -> dict[str, int]:
+        network = self.network_entries(viewer)
+        console = [e for e in self.console_log if self._visible(e, viewer)]
         return {
-            "requests": len(self.network_log),
-            "failed": sum(1 for e in self.network_log if e.state == "failed"),
-            "http_errors": sum(1 for e in self.network_log if (e.status or 0) >= 400),
-            "console_errors": errors,
+            "requests": len(network),
+            "failed": sum(1 for e in network if e.state == "failed"),
+            "http_errors": sum(1 for e in network if (e.status or 0) >= 400),
+            "console_errors": sum(1 for e in console if e.level in ("error", "exception")),
         }
 
 

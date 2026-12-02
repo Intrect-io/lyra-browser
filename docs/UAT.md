@@ -200,14 +200,15 @@ uat-runs/<run-id>/
   observations.json           counts, and what the server knows of the browser
   browser/                    the browser's data dir: audit.jsonl and a profile of its own
   harness/                    harness brains: prompts, argv, stdout/stderr, MCP config
-  run.json                    the spec the run was started from
+  run.json                    the spec the run was started from (what replay reads)
 ```
 
 `report.json` (schema version 1; `lyra-uat schema report`):
 
 - `run` — `status` (`completed`, `incomplete`, `error`), `exit_reason` (`finish`,
   `budget_exhausted`, `wall_timeout`, `brain_error`, `browser_error`,
-  `harness_exit`, `hook_failed`, `no_finish`, `interrupted`), timing.
+  `harness_exit`, `hook_failed`, `no_finish`, `interrupted`, `challenge_abandoned`),
+  timing.
 - `outcome` — what `finish` said (`reached_goal`, `partial`, `blocked`) or
   `unknown` when it never did; steps used against the budget; call count.
 - `findings` — severity (`blocker`, `major`, `minor`), URL, step, expected,
@@ -223,6 +224,50 @@ uat-runs/<run-id>/
   that never clicked, an invalid profile, observers that failed to attach.
 - `brain` — backend, model, turns, tokens (input, output, cache read/write),
   cost where known, session id. `observations`, `hooks`, `artifacts`.
+- `asserts` / `asserts_passed` — the spec's assertions on the final page and their
+  conjunction (below); `asserts_passed` is `null` when the spec has none.
+
+### Assertions: a judgement the model cannot make up
+
+`finish` is what the persona *says* happened. `asserts` in a run or batch spec say what
+the page must *show*, and the server checks them itself, once: when `finish` is called,
+on the page the persona finished on, or, if it never is, when the runner closes the
+browser. A harness that exits without `finish` leaves them `not_evaluated`, and that
+counts as not passed.
+
+```yaml
+asserts:
+  - {id: on-receipt, kind: url_matches, value: "/orders/\\d+$"}   # regular expression
+  - {id: title, kind: title_contains, value: "Order complete"}
+  - {id: thanks, kind: text_present, value: "Thank you", selector: main}  # selector optional
+  - {id: no-error, kind: text_absent, value: "declined"}
+  - {id: one-receipt, kind: selector_count, selector: ".receipt", min: 1, max: 1}
+```
+
+Text is the visible text (`innerText`) of the page or of what `selector` matches. Each
+row records what was observed, so a failure says what the page showed instead.
+
+### Export and replay
+
+```bash
+lyra-uat export uat-runs/<run-id> [--out run.export.json]   # one flat record
+lyra-uat schema export                                      # its JSON Schema
+lyra-uat replay uat-runs/<run-id> [--out DIR]               # same calls, same judgement?
+```
+
+`export` writes the stable part of a run that a benchmark or dashboard reads: task
+(persona) id, `success` (the assertions' verdict, `null` without any), the outcome the
+persona claimed, final URL, steps, tool calls, findings, tokens, cost and every step.
+The shape is `lyra-uat-export` version 1; its schema is committed as
+`src/lyra_browser/uat/schemas/export.v1.json` and a test keeps it equal to the model, so
+a change of shape is a new version. A benchmark's own result format is a mapping from
+this record, kept with that benchmark's adapter.
+
+`replay` runs the recorded tool calls again, in order, with the `scripted` brain and the
+run's own spec (`run.json`), and compares status, exit reason, outcome, steps used and
+every assertion. It prints the comparison and exits 0 when the judgement is the same, 2
+when it is not. Values the audit redacts (typed passwords) cannot be replayed as typed:
+the result then says `"exact": false`.
 
 `lyra-uat run` exits 0 when the persona called `finish`, 2 when the run did not
 complete (budget, wall clock, a brain or hook failure, an invalid profile), and 130
@@ -247,11 +292,19 @@ killed if it will not. What a harness leaves running after a normal exit is stop
 - **A harness group killed hard** (measured with Claude Code and Codex): the browser exits
   on its own within seconds, because its debugging pipe closes with the server, and the
   runner reports `harness_exit`.
-- **`lyra-uat run` itself killed with SIGKILL** cannot be handled, and nothing below it is
-  stopped: the harness carries on with its persona, with its browser, until it finishes
-  or reaches `brain.max_turns` / `brain.max_budget_usd`, then exits and takes the browser
-  with it. Keep those two limits set. Stop such a run with SIGINT to the harness's process
-  group.
+- **`lyra-uat run` or `lyra-uat batch` itself killed with SIGKILL** cannot be handled by
+  the process itself, so a small *sweeper* does it: a process of its own session that
+  holds a pipe from `lyra-uat` and learns, as the run goes, every child group it started
+  and the browser profile directories in use. When the pipe closes without a goodbye
+  it terminates, then kills, those groups and every process with a `--flag=<path>`
+  argument pointing into one of those directories (Chrome's `--user-data-dir`, its crash
+  handler's `--database`). It never matches by program name, so a Chrome of the
+  operator's own is never a candidate; a clean exit tells it to leave. Measured with
+  `scripts/verify_uat_procs_e2e.py` (2026-11-15, Linux, headless, 3 runs per driver): a
+  SIGKILLed process with an open browser left **0** processes on its profile within 10 s
+  with the sweeper on the native and the Playwright driver; without it the native
+  driver's browser stayed (10 of 11 processes still running after 10 s), Playwright's
+  exited on its own when its driver's pipe closed.
 
 This is POSIX code (process groups, signals). It was run on Linux only: where there is no
 `/proc` (macOS) it falls back to `killpg` alone for the liveness check, which has not been
@@ -265,6 +318,47 @@ name them in `tools.allow` for a persona whose task needs them. `save_deliverabl
 writes into the run directory (`<run>/deliverables/`), so what a persona produced stays
 with its report. They go through the same consent policy as the rest (`closed` or
 `autonomous`); none of them can send a form or publish.
+
+## Logins, one-time codes and bot checks
+
+A persona that has to sign in gets the login **by name**. The spec says where each secret
+lives, never the secret:
+
+```yaml
+credentials:
+  shop:
+    origin: https://app.example.com      # the one site it may be typed into
+    username: tester@example.com         # or username_env
+    password_env: SHOP_TEST_PASSWORD     # or password_file
+    totp_file: ~/.config/shop-totp-seed  # or totp_env: a base32 seed, as sites show it
+```
+
+With `credentials` set the persona is offered `fill_credential(name, field, selector,
+submit=false)`, where `field` is `username`, `password` or `totp` (the code of this
+moment, RFC 6238, computed when it is typed). The server types the value through
+`type_text`, so the same consent, enforcement and audit redaction apply, and only on the
+credential's own `origin`: anywhere else the answer is `wrong_origin` and nothing is
+typed. A secret that cannot be read is `credential_unavailable`, naming the variable or
+file. The value is in no argument, result, trace row or report: the persona, the run
+file and the report hold the name and the field.
+
+Every password and TOTP seed of the spec is also held by a scrubber: a page that echoes
+it, a result that quotes it, or a POST body `network_capture` keeps is written (and shown
+to the model) with `<secret>` in its place, in its plain, URL-encoded and JSON forms.
+Usernames and the six-digit codes are not scrubbed. Screenshots are pixels: a password
+field shows dots, a code field shows the code of that moment.
+
+Bot checks are named as in [the README](../README.md#bot-checks-challenge). In a run the
+third meeting with the same check (`challenge_abandoned`) ends the persona's browsing:
+every later browser tool is refused, the policy event `challenge_abandoned` is recorded,
+and without a `finish` the report ends `incomplete` with exit reason
+`challenge_abandoned`. `target.captcha_solver` (`module:function`) installs a solver for
+the run's server; none is shipped.
+
+`scripts/verify_unattended_e2e.py` is the gate: on the demo site (`/login` -> `/2fa` ->
+`/account`, fresh canary password and seed per run) a scripted persona signs in with
+`fill_credential` in a real headless Chrome, meets `/gate` three times, and every file
+of both runs is searched for the password and the seed.
 
 ## Hooks
 
@@ -299,6 +393,15 @@ after another (personas sharing an account). `concurrency` caps the children at
 once. The key under `personas` must equal the `id` inside that persona's file;
 `preseeded` personas need an entry in `data_dirs`, and two personas of a parallel
 group may not share one.
+
+Four settings make a long or parallel batch safer to leave alone:
+
+| key | default | what it does |
+|---|---|---|
+| `disposable_profiles` | `false` | every attempt runs on a profile of its own under `<batch>/profiles/`, deleted when it ends: a copy of the persona's `data_dirs` entry without Chrome's lock files (the original is never written to), or an empty one. Nothing one run leaves in a profile reaches the next |
+| `retries` | `0` (max 5) | a persona whose child crashed (no report) or ended on `browser_error`, `brain_error` or `harness_exit` is run again, up to this many more times. What the persona met on the site (budget, wall clock, no `finish`) is a result and is not retried. Each attempt has its own spec and log files (`<id>-attempt2.json`), `attempts` in the summary counts them, and the warnings say why an earlier one failed |
+| `retry_delay_s` | `5` | pause before a retry |
+| `start_interval_s` | `0` | at least this many seconds between two child starts anywhere in the batch, retries included, so a parallel group does not open every session on the target in the same second |
 
 `summary.json` and `summary.md` list each persona's outcome, run status, steps,
 finding counts, verdict counts and cost, and lay the earlier findings out as a

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import itertools
 import json
 from collections.abc import Callable
@@ -30,6 +31,23 @@ CONNECT_TIMEOUT_S = 10.0
 MAX_MESSAGE = 256 * 1024 * 1024
 
 Handler = Callable[[dict, str | None], None]
+
+
+# A reply this large is a whole document: a full accessibility tree of a long page is
+# 10+ MB and a million small objects. Parsing it trips the cyclic collector again and
+# again, and every pass walks the server's whole heap; JSON makes no cycles, so the
+# collector is held off for the parse (measured: 0.15-0.30 s -> 0.10 s for 10 MB).
+_LARGE = 1 << 20
+
+
+def _loads(raw: str | bytes) -> Any:
+    if len(raw) < _LARGE or not gc.isenabled():
+        return json.loads(raw)
+    gc.disable()
+    try:
+        return json.loads(raw)
+    finally:
+        gc.enable()
 
 
 class Connection:
@@ -145,7 +163,7 @@ class Connection:
     async def _read_loop(self) -> None:
         try:
             while True:
-                self._dispatch(json.loads(await self._ws.recv()))
+                self._dispatch(_loads(await self._ws.recv()))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 — any end of the stream is the browser gone

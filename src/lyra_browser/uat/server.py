@@ -31,6 +31,7 @@ from ..session import BrowserSession
 from ..tools import register_all
 from ..tools import uat as uat_tools
 from ..vision import VisionMiddleware
+from .credentials import CredentialStore
 from .observe import PageObservers
 from .recorder import RunRecorder, UatMiddleware
 from .spec import UAT_TOOLS, RunSpec
@@ -75,12 +76,16 @@ def build_config(spec: RunSpec, run_dir: Path) -> Config:
         denied_origins=tuple(spec.target.deny_origins),
         # Unattended: nobody answers, so a prompt is a refusal — fail fast.
         consent_timeout_s=1.0,
+        # A persona starts from its own profile, never the operator's logins.
+        first_run_import=False,
         trusted_origins=tuple(spec.all_trusted_origins()),
         trusted_send_origins=tuple(spec.target.trusted_send_origins),
         guard_backend=spec.guard_backend,
         driver=spec.driver,
+        steps_reply=spec.steps_reply,
         # Every capture is evidence; nothing is pruned during a run.
         capture_keep=0,
+        captcha_solver=spec.target.captcha_solver,
     )
     cfg.capture_dir = run_dir / "captures"
     # save_deliverable writes here: the run directory holds everything a run produced.
@@ -108,7 +113,7 @@ def read_run_file(path: Path) -> tuple[RunSpec, Path]:
 
 
 def make_recorder(spec: RunSpec, run_dir: Path) -> RunRecorder:
-    return RunRecorder(
+    recorder = RunRecorder(
         run_dir,
         step_budget=spec.persona.step_budget,
         entry_url=spec.persona.entry_url,
@@ -116,6 +121,8 @@ def make_recorder(spec: RunSpec, run_dir: Path) -> RunRecorder:
         auto_screenshot=spec.limits.auto_screenshot,
         prior_finding_ids=[f.id for f in spec.prior_findings],
     )
+    recorder.assertions = list(spec.asserts)
+    return recorder
 
 
 async def build_uat_server(
@@ -140,7 +147,12 @@ async def build_uat_server(
     )
     # Requests, console and page errors of every tab, for the report. The real
     # session calls each observer per adopted tab; a test double has no such list.
-    observers = PageObservers(run_dir, capture_patterns=spec.target.network_capture)
+    store = CredentialStore(spec.credentials)
+    for secret in store.secrets():
+        recorder.scrub.add(secret)
+    observers = PageObservers(
+        run_dir, capture_patterns=spec.target.network_capture, scrub=recorder.scrub
+    )
     page_observers = getattr(ctx.session, "page_observers", None)
     if isinstance(page_observers, list):
         page_observers.append(observers.attach)
@@ -149,6 +161,9 @@ async def build_uat_server(
     mcp = FastMCP("lyra-browser", instructions=instructions_for(cfg) + _UAT_INSTRUCTIONS)
     register_all(mcp, ctx)
     uat_tools.register(mcp, ctx, recorder)
+    typer: dict[str, Any] = {}
+    if spec.credentials:
+        uat_tools.register_credentials(mcp, ctx, store, typer)
 
     offered = set(spec.offered_tools()) | set(UAT_TOOLS)
     tools = await mcp.list_tools()
@@ -158,6 +173,9 @@ async def build_uat_server(
         raise ValueError(f"tools.allow names tools this server does not have: {missing}")
     mcp.disable(keys=[tool.key for tool in tools if tool.name not in offered])
 
+    # fill_credential types through type_text's own body (gates, audit redaction), not
+    # through the middleware: the persona's call is the step, the typing is not another.
+    typer["type_text"] = by_name["type_text"].fn
     # The capture for the trace, bypassing the middleware so it is not a step.
     shoot = by_name["screenshot"].fn
 
@@ -178,6 +196,14 @@ async def build_uat_server(
         }
 
     recorder.browser_info = browser_info
+
+    # run_steps runs its steps inside one MCP call: each goes through the recorder too,
+    # so it is budgeted, guarded (a card number in a typed step) and traced on its own.
+    async def step_hook(tool: str, args: dict, batch: dict, call) -> Any:
+        refusal, result = await recorder.around(tool, args, call, batch=batch)
+        return refusal if refusal is not None else result
+
+    ctx.step_hook = step_hook
     # Vision is the outer layer: it attaches the image after the recorder has
     # seen — and traced — the plain result.
     if spec.limits.vision == "on_demand":

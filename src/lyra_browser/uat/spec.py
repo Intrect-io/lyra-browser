@@ -132,6 +132,9 @@ class Target(Strict):
     # Requests whose URL matches one of these regexes are kept in full
     # (query string, POST body) in ``network.jsonl``; everything else is a summary.
     network_capture: list[str] = Field(default_factory=list)
+    # ``"module:function"``: an interactive bot check is handed to it (the run is never
+    # attended). lyra ships none; see ``lyra_browser.challenge``.
+    captcha_solver: str | None = None
 
     @model_validator(mode="after")
     def _closed_needs_a_site(self) -> Target:
@@ -213,6 +216,30 @@ class ToolPolicy(Strict):
     deny: list[str] = Field(default_factory=list)
 
 
+class CredentialRef(Strict):
+    """A login the server types for the persona, by name. The spec says where each secret
+    lives (an environment variable or a file), never the secret: the run file, the trace
+    and the report hold this and nothing more. ``origin`` is the one site it may be typed
+    into (``https://app.example.com``); ``totp`` is a base32 seed the code is computed from
+    when it is typed."""
+
+    origin: str
+    username: str = ""
+    username_env: str | None = None
+    password_env: str | None = None
+    password_file: Path | None = None
+    totp_env: str | None = None
+    totp_file: Path | None = None
+
+    @model_validator(mode="after")
+    def _one_source_each(self) -> CredentialRef:
+        if self.password_env and self.password_file:
+            raise ValueError("give password_env or password_file, not both")
+        if self.totp_env and self.totp_file:
+            raise ValueError("give totp_env or totp_file, not both")
+        return self
+
+
 class PriorFinding(Strict):
     """A finding from an earlier round the persona re-checks and judges."""
 
@@ -223,6 +250,53 @@ class PriorFinding(Strict):
     expected: str = ""
     actual: str
     round: str | None = None
+
+
+AssertKind = Literal[
+    "url_matches", "title_contains", "text_present", "text_absent", "selector_count"
+]
+
+
+class Assertion(Strict):
+    """A check on the page the run ended on, evaluated by the server, never the model.
+
+    ``url_matches``: ``value`` is a regular expression searched in the URL.
+    ``title_contains``: ``value`` is a substring of the title.
+    ``text_present`` / ``text_absent``: ``value`` in the visible text of the page, or of
+    what ``selector`` matches. ``selector_count``: how many elements ``selector`` matches,
+    within ``min``..``max``.
+    """
+
+    id: str = Field(min_length=1)
+    kind: AssertKind
+    value: str = ""
+    selector: str | None = None
+    min: int | None = Field(None, ge=0)
+    max: int | None = Field(None, ge=0)
+
+    @model_validator(mode="after")
+    def _complete(self) -> Assertion:
+        if self.kind == "selector_count":
+            if not self.selector:
+                raise ValueError(f"assertion {self.id!r}: selector_count needs a selector")
+            if self.min is None and self.max is None:
+                raise ValueError(f"assertion {self.id!r}: selector_count needs min or max")
+        elif not self.value:
+            raise ValueError(f"assertion {self.id!r}: {self.kind} needs a value")
+        if self.kind == "url_matches":
+            try:
+                re.compile(self.value)
+            except re.error as exc:
+                raise ValueError(f"assertion {self.id!r}: bad regular expression: {exc}") from None
+        return self
+
+    def describe(self) -> str:
+        where = f" in {self.selector}" if self.selector else ""
+        if self.kind == "selector_count":
+            low = "" if self.min is None else f">= {self.min}"
+            high = "" if self.max is None else f"<= {self.max}"
+            return f"count({self.selector}) {' and '.join(x for x in (low, high) if x)}"
+        return f"{self.kind} {self.value!r}{where}"
 
 
 DEFAULT_TOOLS: tuple[str, ...] = (
@@ -244,6 +318,7 @@ DEFAULT_TOOLS: tuple[str, ...] = (
     "handle_dialog",
     "tabs",
     "list_downloads",
+    "run_steps",
 )
 """Browser tools a persona gets by default. ``upload_file`` joins when the
 persona has ``uploads_allowed_dir``. The rest — open/close (the runner's),
@@ -263,6 +338,10 @@ class RunSpec(Strict):
     hooks: Hooks = Field(default_factory=Hooks)
     limits: Limits = Field(default_factory=Limits)
     tools: ToolPolicy = Field(default_factory=ToolPolicy)
+    # Logins the persona may use through ``fill_credential``, by name.
+    credentials: dict[str, CredentialRef] = Field(default_factory=dict)
+    # Checks on the page the run ends on (see ``Assertion``); the report's judgement.
+    asserts: list[Assertion] = Field(default_factory=list)
     # Where run directories are created: ``<out_dir>/<run_id>/``.
     out_dir: Path = Path("uat-runs")
     # The browser profile. None: a fresh one inside the run directory. Set: an
@@ -271,6 +350,9 @@ class RunSpec(Strict):
     headless: bool = True
     guard_backend: Literal["route", "cdp"] = "route"
     driver: Literal["auto", "playwright", "patchright"] = "auto"
+    # How run_steps lists the steps before the last (config.steps_reply); "full" is
+    # the reply before 2026-12, kept for measuring one against the other.
+    steps_reply: Literal["compact", "full"] = "compact"
     # What the persona writes its notes, findings and summary in. A harness runs
     # as its own user would (a Korean operator's Claude answers in Korean), so the
     # language of a report is a decision of the spec, never an inheritance.
@@ -303,6 +385,8 @@ class RunSpec(Strict):
         allowed = list(self.tools.allow) if self.tools.allow is not None else list(DEFAULT_TOOLS)
         if self.persona.uploads_allowed_dir is not None and "upload_file" not in allowed:
             allowed.append("upload_file")
+        if self.credentials and "fill_credential" not in allowed:
+            allowed.append("fill_credential")
         denied = set(self.tools.deny)
         return [name for name in allowed if name not in denied]
 
@@ -332,6 +416,8 @@ class BatchSpec(Strict):
     hooks: Hooks = Field(default_factory=Hooks)
     limits: Limits = Field(default_factory=Limits)
     tools: ToolPolicy = Field(default_factory=ToolPolicy)
+    credentials: dict[str, CredentialRef] = Field(default_factory=dict)
+    asserts: list[Assertion] = Field(default_factory=list)
     out_dir: Path = Path("uat-runs")
     # Persona id -> browser profile (``LYRA_BROWSER_DATA_DIR`` layout) that already holds
     # its login. Required for ``preseeded`` personas; others get a fresh profile.
@@ -339,7 +425,23 @@ class BatchSpec(Strict):
     headless: bool = True
     guard_backend: Literal["route", "cdp"] = "route"
     driver: Literal["auto", "playwright", "patchright"] = "auto"
+    # How run_steps lists the steps before the last (config.steps_reply); "full" is
+    # the reply before 2026-12, kept for measuring one against the other.
+    steps_reply: Literal["compact", "full"] = "compact"
     report_language: str = "English"
+    # Each attempt gets a profile of its own that is deleted when it ends: a copy of its
+    # ``data_dirs`` entry (the original is never written to) or an empty one. What one
+    # persona's run left in a profile (cookies, storage, a half-finished login) cannot
+    # reach the next attempt or another persona.
+    disposable_profiles: bool = False
+    # A persona whose child crashed (no report) or ended on a browser, brain or harness
+    # error is run again, up to this many more times, ``retry_delay_s`` apart. What the
+    # persona met on the site (a budget, the wall clock, no finish) is a result, not retried.
+    retries: int = Field(0, ge=0, le=5)
+    retry_delay_s: float = Field(5.0, ge=0, le=600)
+    # At least this many seconds between two child starts anywhere in the batch, retries
+    # included: a parallel group does not open N sessions on the target in the same second.
+    start_interval_s: float = Field(0.0, ge=0, le=3600)
 
     @field_validator("out_dir", mode="before")
     @classmethod

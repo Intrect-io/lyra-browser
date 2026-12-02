@@ -6,6 +6,8 @@ remote/dev use. ``lyra-browser profile ...`` imports the logins of the person's 
 browser profile instead of serving (see profile_cli.py), ``lyra-browser doctor``
 reports what a launch would use and what would stop it (see doctor.py), and
 ``lyra-browser vnc ...`` keeps a VNC display up for a host with no screen (see vnc_cli.py).
+``--shared`` (or ``LYRA_BROWSER_SHARED=1``) makes this process a stdio proxy to one
+per-user server that every session shares, in a space of its own (see shared.py).
 """
 
 from __future__ import annotations
@@ -46,6 +48,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--shared",
+        action="store_true",
+        default=None,
+        help=(
+            "Share one browser with every other session of this user and data dir: "
+            "proxy this stdio session to a per-user server (spaces on), starting it if "
+            "none runs. Omit to follow LYRA_BROWSER_SHARED. See shared.py."
+        ),
+    )
+    # Internal: the per-user server --shared starts. Not for people.
+    parser.add_argument("--shared-server", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
         "--uat-run",
         type=Path,
         default=None,
@@ -71,6 +85,22 @@ def config_from_args(args: argparse.Namespace) -> Config:
     return cfg
 
 
+def _env_on(name: str) -> bool:
+    import os
+
+    return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _server_argv(args: argparse.Namespace) -> list[str]:
+    """The flags the shared server is started with: this session's own."""
+    argv: list[str] = []
+    if args.client:
+        argv += ["--client", args.client]
+    if args.headless is not None:
+        argv.append("--headless" if args.headless else "--no-headless")
+    return argv
+
+
 def main() -> None:
     argv = sys.argv[1:]
     # The Claude Code plugin's launcher puts `--client claude-code` before whatever
@@ -94,6 +124,17 @@ def main() -> None:
 
         serve_stdio(args.uat_run)
         return
+    if args.shared_server:
+        from .shared import serve
+
+        serve(config_from_args(args))
+        return
+    shared = args.shared if args.shared is not None else _env_on("LYRA_BROWSER_SHARED")
+    if shared and not args.http:
+        from .shared import run_launcher
+
+        if run_launcher(config_from_args(args), _server_argv(args)):
+            return
     mcp = build_server(config_from_args(args))
     if args.http:
         mcp.run(transport="http", host=args.host, port=args.port)

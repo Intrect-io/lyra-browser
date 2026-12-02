@@ -51,13 +51,15 @@ jobs:
         run: google-chrome --version || chromium --version
       # Each gate is its own process: one that hangs or crashes must not take the
       # others' evidence with it. `set +e` collects every exit code; the final check
-      # fails the job if any gate failed.
+      # fails the job if any gate failed. verify_shared_e2e.py is not here: it needs a
+      # per-user runtime directory only this user can enter (XDG_RUNTIME_DIR), which a
+      # hosted runner does not promise; it runs on a developer's machine.
       - name: Run gates (headless)
         if: github.event_name != 'workflow_dispatch' || github.event.inputs.driver == 'both' || github.event.inputs.driver == matrix.driver
         run: |
           set +e
           : > gates.txt
-          for gate in browser click click_refusal redirect_hop scriptredirect dialogs downloads forms motion snapshot tabs wait; do
+          for gate in browser click click_refusal redirect_hop scriptredirect dialogs downloads forms motion snapshot tabs wait steps spaces stall visual zoom evidence compare layout cursor; do
             echo "== headless $gate" | tee -a gates.txt
             timeout 300 python "scripts/verify_${gate}_e2e.py" --headless-only >>"gates.txt" 2>&1
             echo "exit=$?" | tee -a gates.txt
@@ -68,6 +70,19 @@ jobs:
           set +e
           echo "== headless cdp_guard" >> gates.txt
           timeout 1500 python scripts/verify_cdp_guard_e2e.py --headless-only --popup-runs 10 --driver "${{ matrix.driver }}" >>gates.txt 2>&1
+          echo "exit=$?" | tee -a gates.txt
+      # The native driver's tree against Playwright's (both run in this one job), and how
+      # long a tree read takes on each. The timing is a record, not a gate: a hosted
+      # runner's timing says nothing about a user's machine. The JSON goes with the evidence.
+      - name: Native/Playwright parity and tree-read timing
+        if: matrix.driver == 'native' && (github.event_name != 'workflow_dispatch' || github.event.inputs.driver == 'both' || github.event.inputs.driver == 'native')
+        run: |
+          set +e
+          echo "== headless native_parity" >> gates.txt
+          timeout 300 python scripts/verify_native_parity_e2e.py >>gates.txt 2>&1
+          echo "exit=$?" | tee -a gates.txt
+          echo "== headless measure_tree_latency" >> gates.txt
+          timeout 600 python scripts/measure_tree_latency.py --json tree-latency.json >>gates.txt 2>&1
           echo "exit=$?" | tee -a gates.txt
       - name: Run gates (headful)
         if: github.event_name != 'workflow_dispatch' || github.event.inputs.driver == 'both' || github.event.inputs.driver == matrix.driver
@@ -95,6 +110,7 @@ jobs:
           name: gates-${{ matrix.driver }}
           path: |
             gates.txt
+            tree-latency.json
             /tmp/lyra-*/audit.jsonl
           if-no-files-found: ignore
           retention-days: 14

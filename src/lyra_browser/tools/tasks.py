@@ -144,14 +144,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         confirm: bool = False,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
     ) -> dict:
-        """Press the pointer on ``source``, move it onto ``target`` and release it.
-
-        For sliders, sortable lists, kanban cards, file-drop areas fed from the page and
-        anything else moved with the mouse. Both are selectors (or aria-refs); each is
-        checked as ``click`` checks its target (``not_found``, ``hidden``, ``disabled``,
-        ``element_not_actionable``) before anyone is asked. Asks to interact with the
-        page, like ``hover``. The pointer moves in steps, so a page that tracks
-        ``pointermove`` sees a drag rather than a jump.
+        """Drag `source` onto `target` (selectors or aria-refs) with the pointer, in steps.
+        Each is checked like click's target (`not_found`, `hidden`, `disabled`,
+        `element_not_actionable`) before anyone is asked; needs the page's interact
+        approval, like `hover`.
         """
         page, err = await acquire_page(ctx)
         if err:
@@ -219,15 +215,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def evaluate_readonly(expression: str) -> dict:
-        """Evaluate a JavaScript expression that only reads, in the current tab.
-
-        For what the page knows but does not show: a value in a global, a computed
-        style, how many items a list holds, a data attribute. The engine itself refuses
-        anything with a side effect (assigning, calling a method that changes the DOM,
-        sending a request) and the answer is then ``refused_side_effect``; nothing ran.
-        Cookies and web storage are read with ``storage``, which asks before it reveals
-        values: an expression that names them is refused here. No approval is asked,
-        because nothing can change. Returns the value as JSON, or the exception.
+        """Evaluate a read-only JavaScript expression in the current tab; returns its value
+        as JSON, or the exception. Chrome refuses any side effect: `refused_side_effect`,
+        nothing ran. Asks no approval. Cookies and web storage go through `storage`: an
+        expression naming them is refused.
         """
         if not expression.strip():
             return {"status": "invalid_argument", "error": "expression is empty"}
@@ -282,12 +273,9 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def read_download(filename: str, max_chars: int = 20000) -> dict:
-        """Read a file this session downloaded (one ``list_downloads`` shows).
-
-        ``filename`` is its ``filename`` or ``path``. Text (UTF-8) comes back as
-        ``text``, cut at ``max_chars`` (up to 50000); anything else is described
-        (``bytes``, ``sha256``, the first bytes in hex). Only saved downloads can be
-        read: any other path is ``not_found``. Reads only; asks nobody.
+        """Read a file this session downloaded (`filename` or `path`, as `list_downloads`
+        shows): UTF-8 `text` up to `max_chars` (at most 50000), else `bytes`, `sha256` and
+        the first bytes in hex. Any other path is `not_found`. Asks no approval.
         """
         conflict = await claim_session(ctx, claim=False)
         if conflict is not None:
@@ -328,12 +316,9 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
 
     @mcp.tool
     async def save_deliverable(name: str, content: str, overwrite: bool = False) -> dict:
-        """Write a result of the task to a file: an extract, a table, a summary.
-
-        ``name`` is a plain file name (letters, digits, ``.``, ``_``, ``-``; no folders),
-        ``content`` the text (UTF-8, up to 1 MB). It lands in the session's deliverables
-        directory, whose path is returned. An existing file is kept unless
-        ``overwrite=true``. Writes only there; the page is not involved.
+        """Write `content` (UTF-8 text, up to 1 MB) as `name` (letters, digits, `.`, `_`,
+        `-`; no folders) in the session's deliverables directory; returns its path. An
+        existing file is kept unless `overwrite=true`.
         """
         if not _DELIVERABLE_NAME.match(name) or ".." in name:
             return {
@@ -363,15 +348,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         timezone: str | None = None,
         clear: bool = False,
     ) -> dict:
-        """Set where and in which language the browser says it is, for a task that
-        depends on it (local prices, a store finder, a date format).
-
-        ``latitude``/``longitude`` (with ``accuracy`` in metres) override the position
-        ``navigator.geolocation`` reports, and the geolocation permission is granted.
-        ``locale`` (``de-DE``) changes what ``Intl`` and ``navigator.language`` say;
-        ``timezone`` (``Europe/Berlin``) the time zone. The request's
-        ``Accept-Language`` and the IP address do not change. Applies to this tab and
-        every tab opened after; ``clear=true`` removes them all.
+        """Override geolocation (`latitude`, `longitude`, `accuracy` in metres; grants the
+        permission), `locale` (`de-DE`) and `timezone` (`Europe/Berlin`) for this tab and
+        every later one; `clear=true` removes them. `Accept-Language` and the IP do not
+        change.
         """
         if (latitude is None) != (longitude is None):
             return {"status": "invalid_argument", "error": "give latitude and longitude"}

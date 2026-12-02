@@ -30,6 +30,16 @@ timer or one raised after the call returned, gets the default.
 Nothing here judges an answer. Accepting a ``confirm`` that goes on to post a form
 is still stopped where the request leaves (``enforcement.py``), exactly as if the
 click alone had sent it.
+
+With spaces on (``LYRA_BROWSER_SPACES``) several sessions drive the one browser, so the
+armed answer, the call count, the acting spans and the dialogs waiting to be reported
+are kept per space (a ``_Lane``). A dialog takes the lane of the space that owns the tab
+it was raised on (``owner_of``): that space's armed answer, if its call is acting, else
+the default; and only that space's next reply reports it. The calls (``begin_call``,
+``acting``, ``arm``, ``drain``) work on the caller's lane (``caller``). So one session's
+driving call can neither spend nor expire another's armed answer, and a dialog on a tab
+no space owns (the user's) gets the default and is reported to nobody. There is still
+one listener: the context's, for the reason above. Spaces off, there is one lane.
 """
 
 from __future__ import annotations
@@ -72,6 +82,20 @@ class _Armed:
     call: int  # the tool call that armed it; the answer is for the call after that one
 
 
+class _Lane:
+    """One space's dialogs: its armed answer, its calls and what waits to be reported."""
+
+    __slots__ = ("acting", "armed", "calls", "raised")
+
+    def __init__(self, size: int) -> None:
+        self.raised: deque[dict] = deque(maxlen=size)
+        self.armed: _Armed | None = None
+        # Tool calls that claimed the browser so far, and the call each open acting
+        # span belongs to.
+        self.calls = 0
+        self.acting: list[int] = []
+
+
 class _Window:
     """One ``watch``: the page it looks at and what that page said meanwhile."""
 
@@ -92,25 +116,49 @@ class DialogHandler:
         ttl_s: float = ARM_TTL_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._raised: deque[dict] = deque(maxlen=size)
+        self._size = size
         self._ttl_s = ttl_s
         self._clock = clock
-        self._armed: _Armed | None = None
+        # Session key (None: spaces off, or a tab no space owns) -> its lane.
+        self._lanes: dict[str | None, _Lane] = {}
         self._windows: list[_Window] = []
-        # Tool calls that claimed the browser so far, and the call each open acting
-        # span belongs to.
-        self._calls = 0
-        self._acting: list[int] = []
+        # Set by the server with spaces on: the session key of the space that owns a tab,
+        # and of the call that is running. Unset, everything is one lane.
+        self.owner_of: Callable[[object], str | None] | None = None
+        self.caller: Callable[[], str | None] | None = None
         # Answers still in flight. The loop holds a task only weakly, so one nobody
         # else references can be collected before the dialog is resolved.
         self._answering: set[asyncio.Task] = set()
+
+    # --- lanes ------------------------------------------------------------------------
+
+    def _lane(self, key: str | None) -> _Lane:
+        lane = self._lanes.get(key)
+        if lane is None:
+            lane = self._lanes[key] = _Lane(self._size)
+        return lane
+
+    def _caller_lane(self) -> _Lane:
+        return self._lane(self.caller() if self.caller is not None else None)
+
+    def _lane_of(self, dialog) -> _Lane:
+        if self.owner_of is None:
+            return self._lane(None)
+        try:
+            key = self.owner_of(getattr(dialog, "page", None))
+        except Exception:  # noqa: BLE001 — a page gone: nobody's
+            key = None
+        return self._lane(key)
+
+    # --- the listener -----------------------------------------------------------------
 
     def handle(self, dialog) -> None:
         """The context's dialog listener. Whatever else goes wrong, the dialog is answered."""
         accept, text = False, ""
         try:
             kind = str(dialog.type or "")
-            armed = self._take_armed()
+            lane = self._lane_of(dialog)
+            armed = self._take_armed(lane)
             if armed is None:
                 accept = kind in _ACCEPTED_BY_DEFAULT
             else:
@@ -120,7 +168,7 @@ class DialogHandler:
                     # accept() with no text sends an empty string instead (measured in
                     # Chrome), which is not what "accept" means to a person.
                     text = str(dialog.default_value or "")
-            self._file(dialog, kind, accept, armed is not None)
+            self._file(lane, dialog, kind, accept, armed is not None)
         except Exception:  # noqa: BLE001 — a report that cannot be written must not hold the page
             pass
         self._answer(dialog, accept, text)
@@ -131,9 +179,9 @@ class DialogHandler:
         Called once per call, where a tool claims the browser (``acquire_page``). The
         count is what ties an armed answer to one call: it is for the call numbered
         one past the call that armed it, so any later call — a refused or failed one
-        included — finds it already out of reach.
+        included — finds it already out of reach. With spaces on, the caller's calls.
         """
-        self._calls += 1
+        self._caller_lane().calls += 1
 
     @contextmanager
     def acting(self) -> Iterator[None]:
@@ -146,14 +194,15 @@ class DialogHandler:
         still checking its target or waiting for approval, or after the call has
         returned, is answered by default.
         """
-        call = self._calls
-        self._acting.append(call)
+        lane = self._caller_lane()
+        call = lane.calls
+        lane.acting.append(call)
         try:
             yield
         finally:
-            self._acting.remove(call)
-            if self._armed is not None and call > self._armed.call:
-                self._armed = None
+            lane.acting.remove(call)
+            if lane.armed is not None and call > lane.armed.call:
+                lane.armed = None
 
     def arm(self, accept: bool, text: str = "") -> float:
         """Answer a dialog raised by the NEXT tool call this way, once.
@@ -165,9 +214,8 @@ class DialogHandler:
         when dismissing. Arming again replaces an answer nobody used. Returns the
         most seconds the answer can wait for that call.
         """
-        self._armed = _Armed(
-            accept, text if accept else "", self._clock() + self._ttl_s, self._calls
-        )
+        lane = self._caller_lane()
+        lane.armed = _Armed(accept, text if accept else "", self._clock() + self._ttl_s, lane.calls)
         return self._ttl_s
 
     def drain(self) -> list[dict]:
@@ -175,10 +223,12 @@ class DialogHandler:
 
         Each is ``{type, message, default_value, handled, armed}``: what the page
         asked, and how it was answered (``accepted``/``dismissed``, by an armed
-        answer or by default). The answer typed into a prompt is never kept.
+        answer or by default). The answer typed into a prompt is never kept. With
+        spaces on, the caller's tabs' dialogs only.
         """
-        raised = list(self._raised)
-        self._raised.clear()
+        lane = self._caller_lane()
+        raised = list(lane.raised)
+        lane.raised.clear()
         return raised
 
     @contextmanager
@@ -204,27 +254,30 @@ class DialogHandler:
         An answer armed for one session's browser must not be waiting for the next
         one's, any more than a grant may.
         """
-        self._raised.clear()
-        self._armed = None
+        self._lanes.clear()
 
-    def _take_armed(self) -> _Armed | None:
+    def forget(self, key: str | None) -> None:
+        """Drop one space's dialogs and armed answer: that space was let go."""
+        self._lanes.pop(key, None)
+
+    def _take_armed(self, lane: _Lane) -> _Armed | None:
         """The armed answer, if this dialog is one it was armed for. Then it is spent.
 
         A dialog raised outside the acting span of the call after the arming one
         leaves the answer waiting for it: that dialog was not that call's doing.
         """
-        armed = self._armed
+        armed = lane.armed
         if armed is None:
             return None
         if self._clock() >= armed.expires_at:
-            self._armed = None
+            lane.armed = None
             return None
-        if armed.call + 1 not in self._acting:
+        if armed.call + 1 not in lane.acting:
             return None
-        self._armed = None
+        lane.armed = None
         return armed
 
-    def _file(self, dialog, kind: str, accept: bool, armed: bool) -> None:
+    def _file(self, lane: _Lane, dialog, kind: str, accept: bool, armed: bool) -> None:
         message = str(dialog.message or "").strip()
         page = getattr(dialog, "page", None)
         watching = [window for window in self._windows if window.page is page]
@@ -232,7 +285,7 @@ class DialogHandler:
             for window in watching:
                 window.messages.append(message)
             return
-        self._raised.append(
+        lane.raised.append(
             {
                 "type": kind,
                 "message": message[:MESSAGE_CHARS],
