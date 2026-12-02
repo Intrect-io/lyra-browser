@@ -1611,20 +1611,20 @@ has a heading, a link, a button and a field, under a bar of 50 links. It reads e
 whole tree 7 times on each driver after a warm-up, with both browsers open and the drivers
 taking turns, so host load hits both. Headless, Chrome 157.0.8103.38, 2026-12-02. Before is
 `docs/measurements/tree-latency/before.json` (lyra ba2a2737d050); after is
-`docs/measurements/tree-latency/after.json` (lyra 6bf6cc2f17d1). Median seconds:
+`docs/measurements/tree-latency/after.json` (lyra 906256777d63). Median seconds:
 
 | tree elements | before: native / Playwright | after: native / Playwright |
 |---|---|---|
-| 450 | 0.32 / 0.12 (2.60x) | 0.08 / 0.06 (1.33x) |
-| 2,050 | 0.84 / 0.26 (3.26x) | 0.33 / 0.23 (1.49x) |
-| 6,050 | 3.39 / 1.16 (2.94x) | 0.95 / 0.59 (1.61x) |
+| 450 | 0.32 / 0.12 (2.60x) | 0.12 / 0.08 (1.53x) |
+| 2,050 | 0.84 / 0.26 (3.26x) | 0.47 / 0.27 (1.77x) |
+| 6,050 | 3.39 / 1.16 (2.94x) | 1.31 / 0.73 (1.80x) |
 
 - **Compare the ratios, not the seconds across runs.** The two runs saw different host
   load: Playwright's own reads were up to twice as slow in the before run.
 - **The tree a model reads did not change.** On every page, native's tree text hashes the
   same before and after: the same lines, refs and in-view order.
 - **What is left is mostly Chrome's.** On the 6,050-element page the accessibility tree is a
-  12 MB reply that takes about 0.65 s to arrive, and the DOM snapshot about 0.1 s more.
+  12 MB reply that took about 0.65 s to arrive in a profile of the same page, and the DOM snapshot about 0.1 s more.
 - **Some boxes changed, towards Playwright's.** An inline element's box is now its border
   box, padding included, and a link that wraps over several lines gets its whole extent.
   Before, it got its text's quad, and for a wrapped link only the first line's. Measured on
