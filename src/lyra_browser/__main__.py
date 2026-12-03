@@ -26,6 +26,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1", help="HTTP host (with --http).")
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (with --http).")
     parser.add_argument(
+        "--no-auth",
+        action="store_true",
+        help=(
+            "With --http on a loopback host only: serve without the bearer token. Any "
+            "local process (any user) can then drive the browser. Otherwise the token is "
+            "LYRA_BROWSER_HTTP_TOKEN, or one generated and printed to stderr."
+        ),
+    )
+    parser.add_argument(
         "--headless",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -135,11 +144,46 @@ def main() -> None:
 
         if run_launcher(config_from_args(args), _server_argv(args)):
             return
+    if args.http:
+        auth = _http_auth(args)
     mcp = build_server(config_from_args(args))
     if args.http:
-        mcp.run(transport="http", host=args.host, port=args.port)
+        mcp.run(transport="http", host=args.host, port=args.port, middleware=auth)
     else:
         mcp.run()
+
+
+def _http_auth(args: argparse.Namespace) -> list:
+    """The middleware ``--http`` serves behind: a bearer token, unless ``--no-auth`` on
+    loopback. Exits with a message for ``--no-auth`` on any other address."""
+    import os
+
+    from starlette.middleware import Middleware
+
+    from .http_auth import TOKEN_ENV, BearerAuth, is_loopback, resolve_token
+
+    if args.no_auth:
+        if not is_loopback(args.host):
+            raise SystemExit(
+                f"lyra-browser: --no-auth serves only a loopback host, not {args.host!r}: "
+                f"anyone who reaches it would drive this browser. Set {TOKEN_ENV} instead."
+            )
+        print(
+            "lyra-browser: --http without auth: any local process can drive this browser.",
+            file=sys.stderr,
+        )
+        return []
+    try:
+        token, generated = resolve_token(dict(os.environ))
+    except ValueError as exc:
+        raise SystemExit(f"lyra-browser: {exc}") from exc
+    if generated:
+        print(
+            f"lyra-browser: HTTP requires 'Authorization: Bearer {token}' "
+            f"(generated now; set {TOKEN_ENV} to choose it)",
+            file=sys.stderr,
+        )
+    return [Middleware(BearerAuth, token=token)]
 
 
 if __name__ == "__main__":

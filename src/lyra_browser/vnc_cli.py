@@ -43,6 +43,11 @@ from .config import (
 XVFB_UNIT = "lyra-xvfb.service"
 X11VNC_UNIT = "lyra-x11vnc.service"
 PASSWORD_NAME = "passwd"
+# The X cookie the display requires (``Xvfb -auth``): without one, any local process
+# could read or drive the display, and the browser on it, without the VNC password.
+XAUTH_NAME = "Xauthority"
+_COOKIE_PROTOCOL = b"MIT-MAGIC-COOKIE-1"
+_FAMILY_WILD = 0xFFFF
 # RFB's VNC authentication uses the first 8 characters only (a DES key).
 PASSWORD_LENGTH = 8
 _PASSWORD_ALPHABET = string.ascii_letters + string.digits
@@ -79,6 +84,10 @@ class Host:
     @property
     def password_file(self) -> Path:
         return self.vnc_dir / PASSWORD_NAME
+
+    @property
+    def xauth_file(self) -> Path:
+        return self.vnc_dir / XAUTH_NAME
 
     @property
     def sidecar_file(self) -> Path:
@@ -119,21 +128,62 @@ def read_password(path: Path) -> str | None:
     return line or None
 
 
-def xvfb_command(xvfb: str, settings: Settings) -> list[str]:
-    """The X server: a framebuffer nobody sees except through VNC. No TCP listener."""
-    return [xvfb, settings.display, "-screen", "0", settings.screen, "-nolisten", "tcp"]
+def write_xauthority(path: Path, display: str) -> None:
+    """Write a fresh MIT-MAGIC-COOKIE for ``display``, owner-only, replacing ``path``.
+
+    The Xauthority format by hand (no ``xauth`` needed): family, address, display
+    number, protocol and cookie, each a big-endian 16-bit length then the bytes. The
+    family is "wild", so the cookie answers for the display whatever the host name.
+    """
+    number = display_number(display)
+    if number is None:
+        raise ValueError(f"not a local display: {display!r}")
+    record = b"".join(
+        len(field).to_bytes(2, "big") + field
+        for field in (b"", str(number).encode(), _COOKIE_PROTOCOL, secrets.token_bytes(16))
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(_FAMILY_WILD.to_bytes(2, "big") + record)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
 
 
-def x11vnc_command(x11vnc: str, settings: Settings, password_file: Path) -> list[str]:
-    """The VNC server on that display: shared (agent and user at once), kept up."""
-    return [
+def xvfb_command(xvfb: str, settings: Settings, auth_file: Path | None = None) -> list[str]:
+    """The X server: a framebuffer nobody sees except through VNC. No TCP listener, and
+    with ``auth_file`` only clients holding its cookie connect."""
+    cmd = [xvfb, settings.display, "-screen", "0", settings.screen, "-nolisten", "tcp"]
+    if auth_file is not None:
+        cmd += ["-auth", str(auth_file)]
+    return cmd
+
+
+def _is_ipv6(address: str) -> bool:
+    return ":" in address
+
+
+def x11vnc_command(
+    x11vnc: str, settings: Settings, password_file: Path, auth_file: Path | None = None
+) -> list[str]:
+    """The VNC server on that display: shared (agent and user at once), kept up.
+
+    Bound to the address asked for and no other. x11vnc's ``-listen`` covers IPv4 only:
+    a build with IPv6 on by default (Debian's) also listens on ``[::]``, every IPv6
+    interface, so an IPv4 address comes with ``-noipv6``, and an IPv6 one is bound with
+    ``-listen6`` and ``-noipv4`` (audit A17)."""
+    if _is_ipv6(settings.listen):
+        listen = ["-listen6", settings.listen, "-noipv4"]
+    else:
+        listen = ["-listen", settings.listen, "-noipv6"]
+    cmd = [
         x11vnc,
         "-display",
         settings.display,
         "-rfbport",
         str(settings.port),
-        "-listen",
-        settings.listen,
+        *listen,
         "-passwdfile",
         f"read:{password_file}",
         "-forever",
@@ -141,6 +191,9 @@ def x11vnc_command(x11vnc: str, settings: Settings, password_file: Path) -> list
         "-noxdamage",
         "-quiet",
     ]
+    if auth_file is not None:
+        cmd += ["-auth", str(auth_file)]
+    return cmd
 
 
 def _exec_line(cmd: Sequence[str]) -> str:
@@ -153,7 +206,13 @@ def _quote_systemd(part: str) -> str:
     return '"' + part.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
 
-def render_units(xvfb: str, x11vnc: str, settings: Settings, password_file: Path) -> dict:
+def render_units(
+    xvfb: str,
+    x11vnc: str,
+    settings: Settings,
+    password_file: Path,
+    auth_file: Path | None = None,
+) -> dict:
     """The two unit files, by name.
 
     x11vnc is bound to the display (``BindsTo``) and wanted by it, so a restarted
@@ -164,9 +223,11 @@ def render_units(xvfb: str, x11vnc: str, settings: Settings, password_file: Path
     """
     number = display_number(settings.display)
     sock = X11_SOCKET_DIR / f"X{number}"
-    # "$$" is a literal "$" to systemd, which would otherwise expand "$i" itself.
+    # "$$" is a literal "$" to systemd, which would otherwise expand "$i" itself. The
+    # socket must also be this user's ("-O"): another user's X server on the same number
+    # (started while lyra's was down) must never be handed the cookie or the display.
     wait_for_socket = (
-        f"/bin/sh -c 'i=0; while [ ! -S {sock} ]; do i=$$((i+1)); "
+        f"/bin/sh -c 'i=0; while [ ! -S {sock} ] || [ ! -O {sock} ]; do i=$$((i+1)); "
         "[ $$i -gt 100 ] && exit 1; sleep 0.1; done'"
     )
     xvfb_unit = f"""\
@@ -175,7 +236,7 @@ def render_units(xvfb: str, x11vnc: str, settings: Settings, password_file: Path
 Description=lyra-browser persistent X display {settings.display}
 
 [Service]
-ExecStart={_exec_line(xvfb_command(xvfb, settings))}
+ExecStart={_exec_line(xvfb_command(xvfb, settings, auth_file))}
 Restart=always
 RestartSec=2
 
@@ -192,7 +253,7 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStartPre={wait_for_socket}
-ExecStart={_exec_line(x11vnc_command(x11vnc, settings, password_file))}
+ExecStart={_exec_line(x11vnc_command(x11vnc, settings, password_file, auth_file))}
 Restart=always
 RestartSec=5
 
@@ -265,8 +326,12 @@ def cmd_install(args: argparse.Namespace, host: Host) -> int:
     if new_password:
         write_password(host.password_file, generate_password())
 
+    # A cookie per install: the display it guards may be another number this time.
+    write_xauthority(host.xauth_file, settings.display)
+
     host.unit_dir.mkdir(parents=True, exist_ok=True)
-    for name, text in render_units(xvfb, x11vnc, settings, host.password_file).items():
+    units = render_units(xvfb, x11vnc, settings, host.password_file, host.xauth_file)
+    for name, text in units.items():
         (host.unit_dir / name).write_text(text, encoding="utf-8")
 
     sidecar = {
@@ -274,6 +339,7 @@ def cmd_install(args: argparse.Namespace, host: Host) -> int:
         "port": settings.port,
         "listen": settings.listen,
         "screen": settings.screen,
+        "xauthority": str(host.xauth_file),
         "units": [XVFB_UNIT, X11VNC_UNIT],
         "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }

@@ -188,14 +188,23 @@ def display_number(display: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def display_alive(display: str) -> bool:
+def display_alive(display: str, *, own: bool = False) -> bool:
     """Whether a local X server answers on ``display``, judged by its socket.
 
     The socket is what Chrome connects to, and checking it costs a stat: the
-    server must not start (or wait on) anything to find out.
+    server must not start (or wait on) anything to find out. ``own``: the socket must
+    also belong to this user. The persistent display is lyra's own Xvfb; one another
+    user started on the same number while it was down would be handed the logged-in
+    browser (audit A20).
     """
     number = display_number(display)
-    return number is not None and (X11_SOCKET_DIR / f"X{number}").exists()
+    if number is None:
+        return False
+    try:
+        st = (X11_SOCKET_DIR / f"X{number}").stat()
+    except OSError:
+        return False
+    return not own or not hasattr(os, "getuid") or st.st_uid == os.getuid()
 
 
 def _inherited_display() -> bool:
@@ -214,7 +223,7 @@ def _persistent_display(client: str) -> tuple[str | None, dict | None]:
     if _inherited_display():
         return None, None
     sidecar = read_vnc_sidecar()
-    if sidecar is None or not display_alive(sidecar["display"]):
+    if sidecar is None or not display_alive(sidecar["display"], own=True):
         return None, None
     return sidecar["display"], sidecar
 

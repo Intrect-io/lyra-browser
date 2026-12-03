@@ -104,7 +104,9 @@ If `lyra-browser` is not on PATH, use the interpreter form:
 ### http (dev / remote)
 
 Run `lyra-browser --http --port 8765`, then point VEGA at the URL; VEGA infers
-the transport from the URL.
+the transport from the URL. The server requires `Authorization: Bearer <token>`: set
+`LYRA_BROWSER_HTTP_TOKEN` and give VEGA the same value as a header (or copy the token
+the server prints to stderr when none is set). `--no-auth` is accepted on loopback only.
 
 ```json
 {

@@ -316,6 +316,10 @@ def launch_kwargs(
         # land on the display the user watches.
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
         env["DISPLAY"] = config.display
+        # The persistent display admits only holders of its cookie (``vnc install``).
+        cookie = (config.vnc or {}).get("xauthority")
+        if isinstance(cookie, str) and cookie:
+            env["XAUTHORITY"] = cookie
         kwargs["env"] = env
     return kwargs
 
@@ -767,7 +771,11 @@ class BrowserSession:
             display = self._config.display or ""
             # A remote display has no local socket to judge by: let Chrome try it, and
             # its own "cannot open display" is the fallback (_launch_claimed).
-            alive = display_number(display) is None or display_alive(display)
+            # The persistent display is lyra's own Xvfb: a socket of another user's is not
+            # it (vnc_cli, audit A20).
+            alive = display_number(display) is None or display_alive(
+                display, own=bool(self._config.vnc)
+            )
         self._config.headless = not alive
         self.display_lost = None if alive else self._config.display
 

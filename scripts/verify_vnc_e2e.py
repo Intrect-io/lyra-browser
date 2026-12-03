@@ -214,6 +214,35 @@ async def call(client: Client, tool: str, **args) -> dict:
     return dict(data.get("result", data)) if isinstance(data, dict) else {}
 
 
+def ipv6_listening(port: int) -> bool:
+    """Whether anything listens on ``port`` on any IPv6 address (``ss``, else a probe of
+    ``::1``)."""
+    if shutil.which("ss"):
+        out = subprocess.run(
+            ["ss", "-H", "-ltn", f"sport = :{port}"], capture_output=True, text=True, check=False
+        ).stdout
+        return any(line.split()[3].startswith("[") for line in out.splitlines() if line.split())
+    try:
+        with socket.create_connection(("::1", port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def listeners_of(pid: int) -> set[str] | None:
+    """Every TCP address ``pid`` listens on (``ss -ltnp``), or None without ``ss``."""
+    if not shutil.which("ss"):
+        return None
+    out = subprocess.run(["ss", "-H", "-ltnp"], capture_output=True, text=True, check=False)
+    return {line.split()[3] for line in out.stdout.splitlines() if f"pid={pid}," in line}
+
+
+def x_client_connects(display: str, xauthority: Path) -> bool:
+    env = {**os.environ, "DISPLAY": display, "XAUTHORITY": str(xauthority)}
+    done = subprocess.run(["xdpyinfo"], env=env, capture_output=True, timeout=10, check=False)
+    return done.returncode == 0
+
+
 async def run(checks: Checks, root: Path, driver: str | None) -> None:
     xvfb, x11vnc = shutil.which("Xvfb"), shutil.which("x11vnc")
     assert xvfb and x11vnc
@@ -224,8 +253,17 @@ async def run(checks: Checks, root: Path, driver: str | None) -> None:
     vnc_dir = root / "vnc"
     password = vnc_cli.generate_password()
     vnc_cli.write_password(vnc_dir / vnc_cli.PASSWORD_NAME, password)
+    cookie = vnc_dir / vnc_cli.XAUTH_NAME
+    vnc_cli.write_xauthority(cookie, settings.display)
     (vnc_dir / "vnc.json").write_text(
-        json.dumps({"display": settings.display, "port": vnc_port, "listen": "127.0.0.1"})
+        json.dumps(
+            {
+                "display": settings.display,
+                "port": vnc_port,
+                "listen": "127.0.0.1",
+                "xauthority": str(cookie),
+            }
+        )
     )
 
     web = ThreadingHTTPServer(("127.0.0.1", web_port), _Page)
@@ -235,7 +273,7 @@ async def run(checks: Checks, root: Path, driver: str | None) -> None:
     logs.mkdir()
     try:
         x = subprocess.Popen(
-            vnc_cli.xvfb_command(xvfb, settings),
+            vnc_cli.xvfb_command(xvfb, settings, cookie),
             stdout=subprocess.DEVNULL,
             stderr=(logs / "xvfb.log").open("w"),
         )
@@ -245,12 +283,34 @@ async def run(checks: Checks, root: Path, driver: str | None) -> None:
             wait_for(lambda: Path(f"/tmp/.X11-unix/X{number}").exists(), 10),
         )
         v = subprocess.Popen(
-            vnc_cli.x11vnc_command(x11vnc, settings, vnc_dir / vnc_cli.PASSWORD_NAME),
+            vnc_cli.x11vnc_command(x11vnc, settings, vnc_dir / vnc_cli.PASSWORD_NAME, cookie),
             stdout=subprocess.DEVNULL,
             stderr=(logs / "x11vnc.log").open("w"),
         )
         procs.append(v)
         checks.check("x11vnc answers RFB on loopback", wait_for(lambda: rfb_banner(vnc_port), 15))
+        # A17: -listen covers IPv4 only. Every socket x11vnc listens on, on any port
+        # (libvncserver can keep its own IPv6 one), must be the address asked for.
+        heard = listeners_of(v.pid)
+        checks.check(
+            "x11vnc listens only on the address asked for (audit A17)",
+            heard == {f"127.0.0.1:{vnc_port}"}
+            if heard is not None
+            else not ipv6_listening(vnc_port),
+            heard,
+        )
+        # A20: only a holder of the cookie reaches the display.
+        if shutil.which("xdpyinfo"):
+            checks.check(
+                "a client without the X cookie is refused (audit A20)",
+                not x_client_connects(settings.display, Path("/nonexistent")),
+            )
+            checks.check(
+                "a client with the cookie connects",
+                x_client_connects(settings.display, cookie),
+            )
+        else:
+            print("NOTE  xdpyinfo not installed: the X cookie check was skipped")
 
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
         env.update(

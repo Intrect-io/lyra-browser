@@ -18,13 +18,17 @@ export class LyraBrowserContainer extends Container<Env> {
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
     // Every LYRA_BROWSER_* string var on the Worker reaches the server, so
-    // settings change without rebuilding the image. LYRA_MCP_TOKEN has another
-    // prefix and stays in the Worker.
+    // settings change without rebuilding the image.
     const forwarded: Record<string, string> = {};
     for (const [name, value] of Object.entries(env as unknown as Record<string, unknown>)) {
       if (name.startsWith(ENV_PREFIX) && typeof value === "string") {
         forwarded[name] = value;
       }
+    }
+    // `lyra-browser --http` requires a bearer token of its own; the container gets the
+    // Worker's, so the one credential guards both hops.
+    if (env.LYRA_MCP_TOKEN) {
+      forwarded.LYRA_BROWSER_HTTP_TOKEN = env.LYRA_MCP_TOKEN;
     }
     this.envVars = forwarded;
   }
@@ -32,9 +36,12 @@ export class LyraBrowserContainer extends Container<Env> {
 
 const encoder = new TextEncoder();
 
-// Fail closed: with no token configured nobody is let in.
+// The container refuses a shorter LYRA_BROWSER_HTTP_TOKEN (lyra-browser --http).
+const MIN_TOKEN_CHARS = 16;
+
+// Fail closed: with no token configured, or one too short to be one, nobody is let in.
 function authorized(request: Request, token: string | undefined): boolean {
-  if (!token) return false;
+  if (!token || token.length < MIN_TOKEN_CHARS) return false;
   const header = request.headers.get("Authorization") ?? "";
   if (!header.startsWith("Bearer ")) return false;
   const given = encoder.encode(header.slice("Bearer ".length));
@@ -57,9 +64,9 @@ export default {
         headers: { "WWW-Authenticate": 'Bearer realm="lyra-browser"' },
       });
     }
-    // The server behind has no auth of its own; the credential stops here.
+    // The server behind checks the same token (LYRA_BROWSER_HTTP_TOKEN), so the
+    // Authorization header goes on with the request.
     const forward = new Request(request);
-    forward.headers.delete("Authorization");
     // One name, one container: mcp-session-id state and the browser profile
     // live in a single instance.
     return getContainer(env.LYRA_BROWSER, "default").fetch(forward);

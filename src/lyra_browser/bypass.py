@@ -56,11 +56,31 @@ def bypass_active() -> bool:
 class BypassMiddleware(Middleware):
     """Reads the hook's ``consent_override`` out of each call; see the module docstring."""
 
-    def __init__(self, enabled: bool) -> None:
+    def __init__(self, enabled: bool, *, per_session: bool = False) -> None:
         self._enabled = enabled
+        # A shared server serves every client of the user: the field is the plugin
+        # session's alone, known by the header its proxy sends (shared.CLIENT_HEADER).
+        # Another client's session neither sees the field nor gets it honoured: no hook
+        # stands between its model and the argument.
+        self._per_session = per_session
+
+    def _from_plugin(self) -> bool:
+        if not self._per_session:
+            return True
+        from fastmcp.server.dependencies import get_http_headers
+
+        from .shared import CLIENT_HEADER
+
+        try:
+            headers = get_http_headers(include_all=True) or {}
+        except Exception:  # noqa: BLE001 - no request to read: not the plugin's
+            return False
+        return headers.get(CLIENT_HEADER) == "claude-code"
 
     async def on_list_tools(self, context: MiddlewareContext, call_next) -> Sequence[Tool]:
         tools = await call_next(context)
+        if not self._from_plugin():
+            return tools
         return [self._declare(tool) for tool in tools]
 
     @staticmethod
@@ -83,7 +103,7 @@ class BypassMiddleware(Middleware):
         value = arguments.pop(OVERRIDE_ARG)
         message = context.message.model_copy(update={"arguments": arguments})
         context = context.copy(message=message)
-        if not (self._enabled and value == BYPASS_MODE):
+        if not (self._enabled and value == BYPASS_MODE and self._from_plugin()):
             return await call_next(context)
         token = _bypass.set(True)
         try:
